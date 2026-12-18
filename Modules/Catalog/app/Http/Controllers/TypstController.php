@@ -7,6 +7,7 @@ namespace Modules\Catalog\Http\Controllers;
 use Closure;
 use Exception;
 use InvalidArgumentException;
+use Modules\Catalog\Http\CatalogApiException;
 use Modules\Catalog\Http\RequestInput;
 use Modules\Catalog\Http\Response;
 use Modules\Catalog\Services\TypstService;
@@ -165,10 +166,11 @@ final class TypstController
                     if ($seriesId < 0) {
                         return Response::error('VALIDATION_ERROR', 'seriesId must be positive when provided.', 400, $correlationId);
                     }
+                    $selection = $this->input->form('mediaId');
                     $fileUpload = $this->input->upload('file');
                     $data = $seriesId > 0
-                        ? $service->saveScopedVariable($seriesId, $key, $type, $value, $id, $fileUpload)
-                        : $service->saveGlobalVariable($key, $type, $value, $id, $fileUpload);
+                        ? $service->saveScopedVariable($seriesId, $key, $type, $value, $id, $fileUpload, $selection ? ['mediaId' => $selection] : null)
+                        : $service->saveGlobalVariable($key, $type, $value, $id, $fileUpload, $selection ? ['mediaId' => $selection] : null);
                 } else {
                     $input = $this->input->json();
                     $key = trim((string) ($input['key'] ?? ''));
@@ -183,8 +185,8 @@ final class TypstController
                     $value = (string) ($input['value'] ?? '');
                     $id = isset($input['id']) ? (int) $input['id'] : null;
                     $data = $seriesId > 0
-                        ? $service->saveScopedVariable($seriesId, $key, $type, $value, $id)
-                        : $service->saveGlobalVariable($key, $type, $value, $id);
+                        ? $service->saveScopedVariable($seriesId, $key, $type, $value, $id, null, ! empty($input['mediaId']) ? ['mediaId' => $input['mediaId']] : null)
+                        : $service->saveGlobalVariable($key, $type, $value, $id, null, ! empty($input['mediaId']) ? ['mediaId' => $input['mediaId']] : null);
                 }
 
                 return Response::success($data, 200, $correlationId);
@@ -204,6 +206,8 @@ final class TypstController
             } else {
                 return Response::error('METHOD_NOT_ALLOWED', 'Method not allowed', 405, $correlationId);
             }
+        } catch (CatalogApiException $e) {
+            return Response::error($e->getErrorCode(), $e->getMessage(), $e->getStatusCode(), $correlationId);
         } catch (Exception $e) {
             return Response::error('INTERNAL_ERROR', $e->getMessage(), 500, $correlationId);
         }

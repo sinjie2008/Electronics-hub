@@ -13,6 +13,10 @@
     RewriteCond %{HTTP:x-xsrf-token} .
     RewriteRule .* - [E=HTTP_X_XSRF_TOKEN:%{HTTP:X-XSRF-Token}]
 
+    # Catalog clients disable redirects, including for POST searches.
+    RewriteCond %{REQUEST_URI} /$
+    RewriteRule ^api/(?:health/|tree/|search/|catalog/landing/|spec-search/(?:root-categories|product-categories|facets|products)/|(?:resolve|categories|series|index\.php)/.*)?$ index.php [L]
+
     # Redirect Trailing Slashes If Not A Folder...
     RewriteCond %{REQUEST_FILENAME} !-d
     RewriteCond %{REQUEST_URI} (.+)/$

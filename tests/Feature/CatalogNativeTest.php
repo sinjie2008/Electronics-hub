@@ -28,6 +28,7 @@ afterEach(function (): void {
 });
 
 it('serializes only approved scalar deep-link values into native workspace configuration', function (string $path, array $query, array $present, array $absent): void {
+    config(['catalog.template_ui_enabled' => true]);
     $actor = catalogNativeUser($this);
 
     $response = $this->actingAs($actor, 'web')

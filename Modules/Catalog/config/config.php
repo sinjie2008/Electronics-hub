@@ -6,6 +6,7 @@ return [
     'prefix' => 'catalog',
     'connection' => env('CATALOG_CONNECTION', 'catalog'),
     'legacy_urls' => true,
+    'template_ui_enabled' => env('CATALOG_TEMPLATE_UI_ENABLED', false),
     'root_typst_api' => 'root',
     'project_root_urls' => false,
     'middleware' => [],
@@ -35,6 +36,7 @@ return [
             'allowed_mime' => ['application/pdf', 'model/gltf-binary'],
             'allowed_extensions' => ['glb'],
         ],
+        'media_library' => ['atomic_mapping_limit' => 100, 'mapping_row_limit' => 1000, 'max_image_pixels' => 40000000, 'external_roots_enabled' => false],
         'truncate' => [
             'token' => 'TRUNCATE',
             'lock_key' => 'catalog_truncate_lock',

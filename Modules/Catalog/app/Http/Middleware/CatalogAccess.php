@@ -41,6 +41,9 @@ final class CatalogAccess
 
     private function ability(Request $request): string
     {
+        if ($request->route('media_action') !== null) {
+            return in_array($request->getRealMethod(), ['GET', 'HEAD'], true) ? 'catalog.view' : 'catalog.manage';
+        }
         $page = $request->route('catalog_page');
         if ($page !== null) {
             return 'catalog.view';
@@ -60,7 +63,7 @@ final class CatalogAccess
                 'v1.truncateCatalog' => 'catalog.truncate',
                 'v1.createLatexTemplate', 'v1.updateLatexTemplate', 'v1.deleteLatexTemplate',
                 'v1.buildLatexTemplate' => 'catalog.templates',
-                'v1.saveNode', 'v1.deleteNode', 'v1.setSeriesTypstTemplating', 'v1.saveSeriesField',
+                'v1.saveProductsLandingContent', 'v1.saveCategoryHeroContent', 'v1.saveNode', 'v1.deleteNode', 'v1.setSeriesTypstTemplating', 'v1.saveSeriesField',
                 'v1.saveSeriesAttributes', 'v1.deleteSeriesField', 'v1.saveProduct',
                 'v1.deleteProduct' => 'catalog.manage',
                 default => 'catalog.view',

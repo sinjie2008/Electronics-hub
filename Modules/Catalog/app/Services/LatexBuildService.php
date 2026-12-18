@@ -6,6 +6,7 @@ namespace Modules\Catalog\Services;
 
 use Modules\Catalog\Http\CatalogApiException;
 use Modules\Catalog\Support\Config;
+use Modules\Catalog\Support\MediaCompilerProcess;
 use RuntimeException;
 
 final class LatexBuildService
@@ -42,7 +43,9 @@ final class LatexBuildService
         $timestamp = (new \DateTimeImmutable('now'))->format('YmdHis');
         $token = bin2hex(random_bytes(4));
         $baseName = sprintf('template_%d_%s_%s', $templateId, $timestamp, $token);
-        $texPath = $this->workingDir.DIRECTORY_SEPARATOR.$baseName.'.tex';
+        $directory = $this->workingDir.DIRECTORY_SEPARATOR.$baseName;
+        $this->ensureDirectory($directory);
+        $texPath = $directory.DIRECTORY_SEPARATOR.$baseName.'.tex';
 
         if (file_put_contents($texPath, $latex) === false) {
             throw new CatalogApiException(
@@ -52,42 +55,10 @@ final class LatexBuildService
             );
         }
 
-        $command = sprintf(
-            '%s -interaction=nonstopmode -halt-on-error -output-directory %s %s',
-            escapeshellarg($this->pdflatexPath),
-            escapeshellarg($this->workingDir),
-            escapeshellarg($texPath)
-        );
-
         $correlationId = bin2hex(random_bytes(16));
-        error_log(
-            sprintf(
-                '[LatexBuild] action=start templateId=%d correlationId=%s command=%s',
-                $templateId,
-                $correlationId,
-                $command
-            )
-        );
-
-        $descriptorSpec = [
-            0 => ['pipe', 'r'],
-            1 => ['pipe', 'w'],
-            2 => ['pipe', 'w'],
-        ];
-
-        $process = proc_open($command, $descriptorSpec, $pipes, $this->workingDir);
-        if (! is_resource($process)) {
-            $this->cleanupWorkingFiles($baseName);
-            throw new CatalogApiException('LATEX_TOOL_MISSING', 'Unable to execute MiKTeX pdflatex.', 500);
-        }
-
-        fclose($pipes[0]);
-        $stdout = stream_get_contents($pipes[1]) ?: '';
-        fclose($pipes[1]);
-        $stderr = stream_get_contents($pipes[2]) ?: '';
-        fclose($pipes[2]);
-        $exitCode = proc_close($process);
-        $pdfSource = $this->workingDir.DIRECTORY_SEPARATOR.$baseName.'.pdf';
+        $result = MediaCompilerProcess::run([$this->pdflatexPath, '-no-shell-escape', '-interaction=nonstopmode', '-halt-on-error', '-output-directory=.', basename($texPath)], $directory);
+        ['exitCode' => $exitCode,'stdout' => $stdout,'stderr' => $stderr] = $result;
+        $pdfSource = $directory.DIRECTORY_SEPARATOR.$baseName.'.pdf';
 
         try {
             if ($exitCode !== 0 || ! is_file($pdfSource)) {
@@ -136,7 +107,7 @@ final class LatexBuildService
                 'correlationId' => $correlationId,
             ];
         } finally {
-            $this->cleanupWorkingFiles($baseName);
+            $this->cleanupWorkingFiles($baseName, $directory);
         }
     }
 
@@ -149,11 +120,11 @@ final class LatexBuildService
         }
     }
 
-    private function cleanupWorkingFiles(string $baseName): void
+    private function cleanupWorkingFiles(string $baseName, string $directory): void
     {
         $extensions = ['tex', 'aux', 'log', 'out', 'toc', 'pdf'];
         foreach ($extensions as $extension) {
-            $path = $this->workingDir.DIRECTORY_SEPARATOR.$baseName.'.'.$extension;
+            $path = $directory.DIRECTORY_SEPARATOR.$baseName.'.'.$extension;
             if (is_file($path)) {
                 @unlink($path);
             }

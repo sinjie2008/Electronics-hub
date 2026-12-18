@@ -18,6 +18,7 @@ abstract class CatalogPage extends Page
 {
     public const DOCUMENT_PAGES = [
         'catalog_ui' => Pages\ProductCatalog::class,
+        'media_library' => Pages\MediaLibrary::class,
         'catalog-csv' => Pages\CatalogCsv::class,
         'spec-search' => Pages\SpecSearch::class,
         'latex-templating' => Pages\LatexTemplating::class,
@@ -25,7 +26,9 @@ abstract class CatalogPage extends Page
         'series_typst_template' => Pages\SeriesTypstTemplate::class,
     ];
 
-    public const QUERY_PARAMETERS = ['category', 'series', 'product', 'series_id', 'seriesId'];
+    private const TEMPLATE_DOCUMENTS = ['latex-templating', 'global_typst_template', 'series_typst_template'];
+
+    public const QUERY_PARAMETERS = ['category', 'series', 'product', 'series_id', 'seriesId', 'categoryId', 'productId', 'mediaId'];
 
     protected static string|UnitEnum|null $navigationGroup = 'Catalog';
 
@@ -37,6 +40,10 @@ abstract class CatalogPage extends Page
 
     public static function canAccess(): bool
     {
+        if (in_array(static::$document, self::TEMPLATE_DOCUMENTS, true) && ! config('catalog.template_ui_enabled')) {
+            return false;
+        }
+
         $user = Auth::guard('web')->user();
 
         return Module::isEnabled('Catalog')
@@ -58,7 +65,7 @@ abstract class CatalogPage extends Page
     public function getSubheading(): ?string
     {
         return match (static::$document) {
-            'catalog_ui' => 'Manage the catalog hierarchy, attributes, and LaTeX exports.',
+            'catalog_ui' => 'Manage the catalog hierarchy, products, and attributes.',
             'catalog-csv' => 'Export, import, restore, and audit CSV catalog snapshots.',
             'spec-search' => 'Find products by category and specification.',
             'latex-templating' => 'Manage LaTeX templates, preview them live, and export PDFs.',
@@ -78,6 +85,7 @@ abstract class CatalogPage extends Page
         return match (static::$document) {
             'catalog_ui' => 'product-catalog',
             'catalog-csv' => 'csv',
+            'media_library' => 'media-library',
             'global_typst_template' => 'global-typst-template',
             'series_typst_template' => 'series-typst-template',
             default => static::$document,
@@ -89,14 +97,14 @@ abstract class CatalogPage extends Page
         return 'catalog::filament.pages.'.$this->getCatalogPageKey();
     }
 
-    /** @return array{page: string, apiBaseUrl: string, catalogUrl: string, seriesTemplateUrl: string, query: array<string, scalar>, csrfToken: string} */
+    /** @return array{page: string, apiBaseUrl: string, catalogUrl: string, seriesTemplateUrl: ?string, query: array<string, scalar>, csrfToken: string} */
     public function getWorkspaceConfiguration(): array
     {
         return [
             'page' => $this->getCatalogPageKey(),
             'apiBaseUrl' => rtrim(dirname(route('catalog.catalog-php', absolute: false)), '/').'/',
             'catalogUrl' => Pages\ProductCatalog::getUrl(panel: 'admin'),
-            'seriesTemplateUrl' => Pages\SeriesTypstTemplate::getUrl(panel: 'admin'),
+            'seriesTemplateUrl' => config('catalog.template_ui_enabled') ? Pages\SeriesTypstTemplate::getUrl(panel: 'admin') : null,
             'query' => array_filter(Arr::only(request()->query(), self::QUERY_PARAMETERS), is_scalar(...)),
             'csrfToken' => csrf_token(),
         ];

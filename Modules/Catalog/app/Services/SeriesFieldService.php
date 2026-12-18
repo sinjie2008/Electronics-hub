@@ -7,6 +7,7 @@ namespace Modules\Catalog\Services;
 use Illuminate\Database\Connection;
 use Modules\Catalog\Http\CatalogApiException;
 use Modules\Catalog\Repositories\SeriesFieldRepository;
+use Modules\Catalog\Support\MediaRuntime;
 
 final class SeriesFieldService
 {
@@ -56,7 +57,7 @@ final class SeriesFieldService
      * @param  array<string, mixed>  $payload
      * @return array<string, mixed>
      */
-    public function saveField(array $payload): array
+    public function saveField(array $payload, bool $syncMedia = true): array
     {
         $fieldId = isset($payload['id']) ? (int) $payload['id'] : null;
         $seriesId = isset($payload['seriesId']) ? (int) $payload['seriesId'] : null;
@@ -158,6 +159,10 @@ final class SeriesFieldService
             throw new CatalogApiException('SERVER_ERROR', 'Unable to load field after save.', 500);
         }
 
+        if ($syncMedia) {
+            MediaRuntime::sync($this->connection);
+        }
+
         return [
             'id' => $field['id'],
             'seriesId' => $seriesId,
@@ -180,6 +185,7 @@ final class SeriesFieldService
         }
 
         $this->repository->deleteField($fieldId);
+        MediaRuntime::sync($this->connection);
     }
 
     public function assertSeriesExists(int $seriesId): void

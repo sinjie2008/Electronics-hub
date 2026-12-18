@@ -8,6 +8,8 @@ use Illuminate\Database\Connection;
 use Modules\Catalog\Http\CatalogApiException;
 use Modules\Catalog\Repositories\CatalogTruncateRepository;
 use Modules\Catalog\Support\Config;
+use Modules\Catalog\Support\MediaRuntime;
+use Modules\Catalog\Support\MediaSchema;
 use Throwable;
 
 final class CatalogTruncateService
@@ -72,6 +74,10 @@ final class CatalogTruncateService
         try {
             $counts = $this->collectDeletionCounts();
             $this->performTruncate();
+            if (MediaSchema::isInstalled($this->connection)) {
+                $this->connection->table('media_batch')->where('kind', 'mapping')->update(['status' => 'invalidated']);
+                MediaRuntime::sync($this->connection);
+            }
             $timestamp = (new \DateTimeImmutable('now'))->format(\DateTimeInterface::ATOM);
             $auditEntry = [
                 'event' => 'catalog_truncate',

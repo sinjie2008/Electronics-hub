@@ -1,3 +1,5 @@
+import { MediaApi } from './media_api.js';
+import { MediaPicker } from './media_picker.js';
 import { catalogAjax, catalogGetJson, catalogEndpoint, catalogPageUrl, catalogQuery } from './catalog-request.js';
 
 /**
@@ -32,6 +34,8 @@ export class CatalogUI {
             createNodeName: '#create-node-name',
             createNodeType: '#create-node-type',
             createDisplayOrder: '#create-display-order',
+            createCategoryDescription: '#create-category-banner-description',
+            createCategoryDescriptionField: '#create-category-description-field',
             updateNodeId: '#update-node-id',
             updateNodeIdText: '#update-node-id-text',
             updateNodeParentId: '#update-node-parent-id',
@@ -39,6 +43,8 @@ export class CatalogUI {
             updateNodeTypeValue: '#update-node-type-value',
             updateNodeName: '#update-node-name',
             updateNodeDisplayOrder: '#update-node-display-order',
+            updateCategoryDescription: '#update-category-banner-description',
+            updateCategoryDescriptionField: '#update-category-description-field',
             seriesFieldsTable: '#series-fields-table',
             seriesFieldForm: '#series-field-form',
             seriesFieldId: '#series-field-id',
@@ -107,6 +113,15 @@ export class CatalogUI {
             categoryFieldDataContainer: '#category-field-data-container',
             categoryFieldAddButton: '#category-field-add-button',
             categoryFieldDeleteButton: '#category-field-delete-button',
+            productsRootEditor: '#products-root-editor',
+            productsLandingIntroduction: '#products-landing-introduction',
+            productsLandingHeroAlt: '#products-landing-hero-alt',
+            productsLandingHeroCurrent: '#products-landing-hero-current',
+            productsLandingHeroMobileCurrent: '#products-landing-hero-mobile-current',
+            categoryHeroEditor: '#category-hero-editor',
+            categoryHeroAlt: '#category-hero-alt',
+            categoryHeroCurrent: '#category-hero-current',
+            categoryHeroMobileCurrent: '#category-hero-mobile-current',
         };
 
         this.STATUS_TARGETS = {
@@ -123,6 +138,8 @@ export class CatalogUI {
             hierarchy: [],
             nodeIndex: new Map(),
             selectedNodeId: null,
+            selectedProductsRoot: false,
+            heroEditor: null,
             seriesRequestId: 0,
             seriesFields: [],
             seriesMetadataFields: [],
@@ -651,6 +668,7 @@ export class CatalogUI {
                     node.latex_templating_enabled ??
                     false
                 ),
+                categoryBannerDescription: (node.category_banner_description ?? '').replace(/\r/g, ''),
                 children: Array.isArray(node.children) ? node.children : [],
             };
             page.state.nodeIndex.set(normalized.id, normalized);
@@ -733,7 +751,10 @@ export class CatalogUI {
 
     renderHierarchy() {
         const page = this;
-        page.$el('hierarchyContainer').html(page.buildHierarchyList(page.state.hierarchy));
+        page.$el('hierarchyContainer').html(`<ul class="hierarchy-list"><li class="hierarchy-node virtual-products-node">
+            <div class="node-row"><span class="node-toggle-spacer"></span><a href="#" data-products-root>Products</a></div>
+            <div class="node-children is-open"><ul class="hierarchy-list">${page.buildHierarchyList(page.state.hierarchy).replace(/^<ul class="hierarchy-list">|<\/ul>$/g, '')}</ul></div>
+        </li></ul>`);
     }
 
     resetSeriesUI() {
@@ -928,6 +949,8 @@ export class CatalogUI {
 
     saveCategoryField(payload, fileInput, hasFile) {
         const page = this;
+        const libraryAsset = MediaPicker.get(fileInput);
+        if (libraryAsset) { payload.mediaId = libraryAsset.id; payload.type = 'file'; }
         if (hasFile && fileInput?.files?.length) {
             const formData = new FormData();
             formData.append('key', payload.key);
@@ -1024,7 +1047,7 @@ export class CatalogUI {
         const page = this;
         const linkContainer = page.$el('typstTemplatingLinkContainer');
         const link = page.$el('typstTemplatingLink');
-        if (!enabled) {
+        if (!enabled || !link.length) {
             linkContainer.addClass('d-none');
             return;
         }
@@ -1066,18 +1089,42 @@ export class CatalogUI {
 
     selectNode(nodeId) {
         const page = this;
+        page.state.selectedProductsRoot = nodeId === 'products-root';
+        if (page.state.selectedProductsRoot) {
+            page.state.selectedNodeId = null;
+            return page.updateSelectedNodePanel();
+        }
         if (!page.state.nodeIndex.has(nodeId)) {
             page.state.selectedNodeId = null;
         } else {
             page.state.selectedNodeId = nodeId;
         }
-        page.updateSelectedNodePanel();
+        return page.updateSelectedNodePanel();
     }
 
     updateSelectedNodePanel() {
         const page = this;
         const node = page.state.nodeIndex.get(page.state.selectedNodeId);
         const $details = page.$el('selectedNodeDetails');
+        page.state.heroEditor = null;
+        page.$el('productsRootEditor').prop('hidden', true);
+        page.$el('categoryHeroEditor').prop('hidden', true);
+        $('#node-update-form').prop('hidden', false);
+        if (page.state.selectedProductsRoot) {
+            $details.html('<p><strong>Products</strong></p><p>Virtual management root; it does not change catalog category relationships.</p>');
+            $('#node-update-form').prop('hidden', true);
+            page.$el('productsRootEditor').prop('hidden', false);
+            page.state.seriesRequestId += 1;
+            page.applyTypstTemplatingState(false);
+            page.$el('typstTemplatingControl').addClass('d-none');
+            page.resetSeriesUI();
+            page.resetCategoryFieldsUI();
+            page.state.selectedCategoryId = null;
+            return page.loadProductsLandingEditor();
+        }
+        const isCategory = node?.type === 'category';
+        page.$el('updateCategoryDescriptionField').prop('hidden', !isCategory);
+        page.$el('updateCategoryDescription').val(isCategory ? node.categoryBannerDescription : '');
         if (!node) {
             $details.text('Select a category or series to view details.');
             page.$el('updateNodeId').val('');
@@ -1102,7 +1149,6 @@ export class CatalogUI {
                 ? '(root)'
                 : node.parentId;
 
-        const isCategory = node.type === 'category';
         const isSeries = node.type === 'series';
         const info = [
             `ID: ${node.id}`,
@@ -1127,7 +1173,7 @@ export class CatalogUI {
             page.$el('typstTemplatingControl').removeClass('d-none');
             page.applyTypstTemplatingState(Boolean(node.typstTemplatingEnabled));
             page.resetCategoryFieldsUI();
-            page.loadSeriesContext(node.id);
+            return page.loadSeriesContext(node.id);
         } else {
             page.resetSeriesUI();
             page.applyTypstTemplatingState(false);
@@ -1136,9 +1182,154 @@ export class CatalogUI {
                 page.state.selectedCategoryId = node.id;
                 page.showCategoryFieldsSection();
                 page.loadCategoryFields(node.id);
+                if (page.isHeroEditableCategory(node)) {
+                    page.$el('categoryHeroEditor').prop('hidden', false);
+                    page.loadCategoryHeroEditor(node.id);
+                }
             } else {
                 page.state.selectedCategoryId = null;
                 page.resetCategoryFieldsUI();
+            }
+        }
+    }
+
+    isHeroEditableCategory(node) {
+        const page = this;
+        if (!node || node.type !== 'category') return false;
+        const rootNames = ['General Products', 'Automotive Products'];
+        if (node.parentId === null || node.parentId === undefined) return rootNames.includes(node.name);
+        const parent = page.state.nodeIndex.get(Number(node.parentId));
+        return parent?.type === 'category' && (parent.parentId === null || parent.parentId === undefined) && rootNames.includes(parent.name);
+    }
+
+    showMediaAssignment(element, mediaId, draftAsset = null, isCleared = false) {
+        const $target = this.$el(element).empty();
+        if (draftAsset) {
+            $target.text(`Selected: ${draftAsset.filename} — save to apply.`);
+        } else if (isCleared) {
+            $target.text('Image will be cleared when you save.');
+        } else if (mediaId) {
+            $target.text(`Current Media Library ID: ${mediaId}`);
+            const link = $('<a>').attr({
+                href: MediaApi.url('preview', { id: mediaId }),
+                target: '_blank',
+                rel: 'noopener',
+            }).text(' Preview');
+            $target.append(link);
+        } else {
+            $target.text('No hero image assigned.');
+        }
+    }
+
+    beginHeroEditor(target, editor, current) {
+        const context = { target, editor, current, ready: false, drafts: { desktop: undefined, mobile: undefined } };
+        this.state.heroEditor = context;
+        this.setHeroEditorReady(context, false);
+        this.$el(editor).find('input, textarea').val('');
+        this.$el(current).text('Loading hero content…');
+        this.$el(this.heroCurrentElement(context, 'mobile')).empty();
+        return context;
+    }
+
+    setHeroEditorReady(context, ready) {
+        context.ready = ready;
+        this.$el(context.editor).find('input, textarea, button').prop('disabled', !ready);
+    }
+
+    activeHeroEditor(editor) {
+        const context = this.state.heroEditor;
+        return context?.editor === editor && context.ready ? context : null;
+    }
+
+    async pickHeroImage(editor, slot = 'desktop') {
+        const context = this.activeHeroEditor(editor);
+        if (!context) return;
+        this.setHeroEditorReady(context, false);
+        try {
+            const asset = await MediaPicker.pick({ imageOnly: true });
+            if (!asset || this.state.heroEditor !== context) return;
+            context.drafts[slot] = asset.id;
+            this.showMediaAssignment(this.heroCurrentElement(context, slot), null, asset);
+        } catch (error) {
+            if (this.state.heroEditor === context) {
+                this.setStatusWithError('catalog', 'Unable to select a hero image.', error);
+            }
+        } finally {
+            if (this.state.heroEditor === context) this.setHeroEditorReady(context, true);
+        }
+    }
+
+    clearHeroImage(editor, slot = 'desktop') {
+        const context = this.activeHeroEditor(editor);
+        if (!context) return;
+        context.drafts[slot] = null;
+        this.showMediaAssignment(this.heroCurrentElement(context, slot), null, null, true);
+    }
+
+    heroCurrentElement(context, slot) {
+        if (context.editor === 'productsRootEditor') {
+            return slot === 'mobile' ? 'productsLandingHeroMobileCurrent' : context.current;
+        }
+        return slot === 'mobile' ? 'categoryHeroMobileCurrent' : context.current;
+    }
+
+    async saveHeroEditor(context, action, payload, successMessage, reload) {
+        this.setHeroEditorReady(context, false);
+        try {
+            const response = await this.postJson(action, payload);
+            if (this.state.heroEditor !== context) return;
+            if (!response.success) throw new Error(response.message || 'Save failed.');
+            this.setStatus('catalog', successMessage, false);
+            await reload();
+        } catch (error) {
+            if (this.state.heroEditor === context) {
+                this.setStatusWithError('catalog', 'Unable to save hero content.', error);
+                this.setHeroEditorReady(context, true);
+            }
+        }
+    }
+
+    async loadProductsLandingEditor() {
+        const page = this;
+        const context = page.beginHeroEditor('products-root', 'productsRootEditor', 'productsLandingHeroCurrent');
+        try {
+            const response = await page.requestJson({ action: 'v1.getProductsLandingContent' });
+            if (page.state.heroEditor !== context) return;
+            if (!response.success) throw new Error(response.message || 'Unable to load Products landing content.');
+            const data = response.data || {};
+            const content = data.content || {};
+            page.$el('productsLandingIntroduction').val(content.products_landing_introduction ?? '');
+            page.$el('productsLandingHeroAlt').val(content.products_landing_hero_image_alt ?? '');
+            page.showMediaAssignment(context.current, content.products_landing_hero_image_media_id);
+            page.showMediaAssignment('productsLandingHeroMobileCurrent', content.products_landing_hero_mobile_image_media_id);
+            page.setHeroEditorReady(context, true);
+        } catch (error) {
+            if (page.state.heroEditor === context) {
+                page.$el(context.current).text('Unable to load hero content. Select Products again to retry.');
+                page.setStatusWithError('catalog', 'Unable to load Products landing content.', error);
+            }
+        }
+    }
+
+    async loadCategoryHeroEditor(categoryId) {
+        const page = this;
+        const context = page.beginHeroEditor(categoryId, 'categoryHeroEditor', 'categoryHeroCurrent');
+        try {
+            const response = await page.requestJson({ action: 'v1.getCategoryHeroContent', categoryId });
+            if (page.state.heroEditor !== context) return;
+            if (!response.success) throw new Error(response.message || 'Unable to load category hero.');
+            const data = response.data || {};
+            const content = data.content || {};
+            page.$el('categoryHeroAlt').val(content.category_hero_image_alt ?? '');
+            $('#category-hero-image-label').text(data.heroImageField?.label || 'Category Hero Image 1320 x 396');
+            $('#category-hero-image-guidance').text(data.heroImageField?.guidance || 'Select a 1320 x 396 image from the Media Library.');
+            page.showMediaAssignment(context.current, content.category_hero_image_media_id);
+            page.showMediaAssignment('categoryHeroMobileCurrent', content.category_hero_mobile_image_media_id);
+            page.setHeroEditorReady(context, true);
+        } catch (error) {
+            if (page.state.heroEditor === context) {
+                page.$el(context.current).text('Unable to load hero content. Select the category again to retry.');
+                page.setStatusWithError('catalog', 'Unable to load category hero.', error);
             }
         }
     }
@@ -1150,7 +1341,7 @@ export class CatalogUI {
             if (clearStatus) {
                 page.setStatus('catalog', '');
             }
-            const response = await page.toPromise(catalogGetJson('api/catalog/hierarchy.php'));
+            const response = await page.toPromise(catalogGetJson('api/catalog/hierarchy.php', { includeCategoryDescription: 1 }));
             if (!response.success) {
                 page.handleErrorResponse(response, 'catalog');
                 return;
@@ -1229,6 +1420,23 @@ export class CatalogUI {
             return;
         }
         const params = page.getQueryParams();
+        const stableNodeId = Number(params.seriesId || params.categoryId || 0);
+        if (stableNodeId && page.state.nodeIndex.has(stableNodeId)) {
+            const node = page.state.nodeIndex.get(stableNodeId);
+            page.expandAncestors(node.parentId);
+            page.renderHierarchy();
+            await page.selectNode(stableNodeId);
+            if (node.type === 'series') {
+                const product = page.state.products.find((item) => Number(item.id) === Number(params.productId));
+                if (product) {
+                    page.state.selectedProductId = product.id;
+                    page.populateProductForm(product);
+                    page.$el('productForm')[0]?.scrollIntoView({ block: 'center' });
+                }
+            }
+            page.state.deepLinkApplied = true;
+            return;
+        }
         const categoryParam = params.category || '';
         const seriesParam = params.series || '';
         const productParam = params.product || '';
@@ -1999,6 +2207,59 @@ export class CatalogUI {
             page.selectNode(nodeId);
         });
 
+        page.$el('hierarchyContainer').on('click', 'a[data-products-root]', (event) => {
+            event.preventDefault();
+            page.selectNode('products-root');
+        });
+
+        $('#products-landing-hero-pick').on('click', () => page.pickHeroImage('productsRootEditor'));
+        $('#products-landing-hero-clear').on('click', () => page.clearHeroImage('productsRootEditor'));
+        $('#products-landing-hero-mobile-pick').on('click', () => page.pickHeroImage('productsRootEditor', 'mobile'));
+        $('#products-landing-hero-mobile-clear').on('click', () => page.clearHeroImage('productsRootEditor', 'mobile'));
+
+        $('#products-landing-save').on('click', () => {
+            const context = page.activeHeroEditor('productsRootEditor');
+            if (!context) return;
+            const payload = {
+                content: {
+                    products_landing_introduction: page.$el('productsLandingIntroduction').val(),
+                    products_landing_hero_image_alt: page.$el('productsLandingHeroAlt').val(),
+                },
+                mediaSelections: {},
+            };
+            if (context.drafts.desktop !== undefined) {
+                payload.mediaSelections.products_landing_hero_image_media_id = { mediaId: context.drafts.desktop };
+            }
+            if (context.drafts.mobile !== undefined) {
+                payload.mediaSelections.products_landing_hero_mobile_image_media_id = { mediaId: context.drafts.mobile };
+            }
+            return page.saveHeroEditor(context, 'v1.saveProductsLandingContent', payload,
+                'Products landing content saved.', () => page.loadProductsLandingEditor());
+        });
+
+        $('#category-hero-pick').on('click', () => page.pickHeroImage('categoryHeroEditor'));
+        $('#category-hero-clear').on('click', () => page.clearHeroImage('categoryHeroEditor'));
+        $('#category-hero-mobile-pick').on('click', () => page.pickHeroImage('categoryHeroEditor', 'mobile'));
+        $('#category-hero-mobile-clear').on('click', () => page.clearHeroImage('categoryHeroEditor', 'mobile'));
+
+        $('#category-hero-save').on('click', () => {
+            const context = page.activeHeroEditor('categoryHeroEditor');
+            if (!context) return;
+            const payload = {
+                categoryId: context.target,
+                content: { category_hero_image_alt: page.$el('categoryHeroAlt').val() },
+                mediaSelections: {},
+            };
+            if (context.drafts.desktop !== undefined) {
+                payload.mediaSelections.category_hero_image_media_id = { mediaId: context.drafts.desktop };
+            }
+            if (context.drafts.mobile !== undefined) {
+                payload.mediaSelections.category_hero_mobile_image_media_id = { mediaId: context.drafts.mobile };
+            }
+            return page.saveHeroEditor(context, 'v1.saveCategoryHeroContent', payload,
+                'Category hero saved.', () => page.loadCategoryHeroEditor(context.target));
+        });
+
         let searchTimeout;
         page.$el('hierarchySearch').on('input', (event) => {
             const query = $(event.target).val().trim();
@@ -2006,6 +2267,10 @@ export class CatalogUI {
             searchTimeout = setTimeout(() => {
                 page.handleSearch(query);
             }, 300);
+        });
+
+        page.$el('createNodeType').on('change', () => {
+            page.$el('createCategoryDescriptionField').prop('hidden', page.$el('createNodeType').val() !== 'category');
         });
 
         page.$el('nodeCreateForm').on('submit', async (event) => {
@@ -2017,6 +2282,9 @@ export class CatalogUI {
                 name: page.$el('createNodeName').val(),
                 type: page.$el('createNodeType').val(),
                 displayOrder: page.toInt(page.$el('createDisplayOrder').val()),
+                category_banner_description: page.$el('createNodeType').val() === 'category'
+                    ? page.$el('createCategoryDescription').val()
+                    : undefined,
             };
             try {
                 const response = await page.postJson('v1.saveNode', payload);
@@ -2026,6 +2294,7 @@ export class CatalogUI {
                 }
                 page.setStatus('catalog', 'Node created.', false);
                 page.$el('nodeCreateForm')[0].reset();
+                page.$el('createNodeType').trigger('change');
                 await page.loadHierarchy({ clearStatus: false });
             } catch (error) {
                 console.error(error);
@@ -2040,6 +2309,7 @@ export class CatalogUI {
                 return;
             }
             const selectedNode = page.state.nodeIndex.get(page.state.selectedNodeId);
+            const description = page.$el('updateCategoryDescription').val();
             const displayOrderInput = page.toInt(
                 page.$el('updateNodeDisplayOrder').val(),
                 selectedNode?.displayOrder ?? 0
@@ -2053,6 +2323,9 @@ export class CatalogUI {
                 displayOrder: displayOrderInput,
                 type: page.$el('updateNodeTypeValue').val(),
             };
+            if (selectedNode?.type === 'category' && description !== selectedNode.categoryBannerDescription) {
+                payload.category_banner_description = description;
+            }
             try {
                 const response = await page.postJson('v1.saveNode', payload);
                 if (!response.success) {
@@ -2295,6 +2568,7 @@ export class CatalogUI {
             const metadataPayload = {
                 seriesId: page.state.selectedNodeId,
                 values,
+                mediaSelections: MediaPicker.selections(page.$el('seriesMetadataValues')[0], 'data-metadata-file'),
             };
             try {
                 let response;
@@ -2361,6 +2635,7 @@ export class CatalogUI {
                 name: page.$el('productName').val(),
                 description: page.$el('productDescription').val(),
                 customValues,
+                mediaSelections: MediaPicker.selections(page.$el('productCustomFields')[0], 'data-field-file'),
             };
             if (!payload.id) {
                 delete payload.id;
@@ -2712,6 +2987,7 @@ export class CatalogUI {
     async init() {
         const page = this;
         const csvUiPresent = page.$el('csvHistoryTable').length > 0;
+        this.mediaObserver = MediaPicker.enhance(this.root);
         page.bindGlobalEvents(csvUiPresent);
         page.bindLayoutReflowEvents();
         page.resetSeriesUI();

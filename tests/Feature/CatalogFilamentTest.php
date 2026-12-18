@@ -42,7 +42,28 @@ afterEach(function (): void {
     }
 });
 
-it('shows all Catalog pages in the shared Filament navigation', function (): void {
+it('hides the template tools and refuses direct Filament visits while the template UI is off', function (): void {
+    config(['catalog.template_ui_enabled' => false]);
+    $actor = catalogFilamentUser($this, role: 'Super Admin');
+
+    $this->actingAs($actor, 'web')->get('/admin/catalog')
+        ->assertOk()
+        ->assertSee('Media Library')
+        ->assertSee('Spec Search')
+        ->assertSee('CSV Import/Export')
+        ->assertDontSee('LaTeX Templating')
+        ->assertDontSee('Global Typst Template')
+        ->assertDontSee('Series Typst Template')
+        ->assertDontSee('enableTypstTemplating')
+        ->assertDontSee('series-typst-template');
+
+    foreach (['latex-templating', 'global-typst-template', 'series-typst-template'] as $slug) {
+        $this->get('/admin/catalog/'.$slug)->assertForbidden();
+    }
+});
+
+it('shows all Catalog pages in the shared Filament navigation when the template UI is enabled', function (): void {
+    config(['catalog.template_ui_enabled' => true]);
     $actor = catalogFilamentUser($this);
 
     $response = $this->actingAs($actor, 'web')->get('/admin')->assertOk();
@@ -50,6 +71,7 @@ it('shows all Catalog pages in the shared Filament navigation', function (): voi
     foreach ([
         'Catalog',
         'Catalog UI',
+        'Media Library',
         'CSV Import/Export',
         'Spec Search',
         'LaTeX Templating',
@@ -80,6 +102,7 @@ it('keeps Catalog page registration stable while disabled so cached routes can b
 });
 
 it('renders each Catalog feature as a native Filament page', function (string $panelPath, string $page, string $controlId): void {
+    config(['catalog.template_ui_enabled' => true]);
     $actor = catalogFilamentUser($this);
 
     $response = $this->actingAs($actor, 'web')->get($panelPath);
@@ -95,6 +118,7 @@ it('renders each Catalog feature as a native Filament page', function (string $p
     expect(substr_count($response->getContent(), 'id="fi-main-sidebar"'))->toBe(1);
 })->with([
     'product catalog' => ['/admin/catalog', 'product-catalog', 'hierarchy-container'],
+    'Media Library' => ['/admin/catalog/media-library', 'media-library', 'media-workspace'],
     'CSV import and export' => ['/admin/catalog/csv', 'csv', 'csv-import-form'],
     'specification search' => ['/admin/catalog/spec-search', 'spec-search', 'root-category-options'],
     'LaTeX templating' => ['/admin/catalog/latex-templating', 'latex-templating', 'templateForm'],
@@ -106,6 +130,7 @@ it('redirects guests from native Catalog pages to the Filament login', function 
     $this->get($path)->assertRedirect('/admin/login');
 })->with([
     'product catalog' => ['/admin/catalog'],
+    'Media Library' => ['/admin/catalog/media-library'],
     'CSV import and export' => ['/admin/catalog/csv'],
     'specification search' => ['/admin/catalog/spec-search'],
     'LaTeX templating' => ['/admin/catalog/latex-templating'],
@@ -122,6 +147,7 @@ it('redirects spoofed iframe requests for legacy documents to native Filament pa
         ->assertRedirect($panelPath);
 })->with([
     'product catalog' => ['catalog_ui.html', '/admin/catalog'],
+    'Media Library' => ['media_library.html', '/admin/catalog/media-library'],
     'CSV import and export' => ['catalog-csv.html', '/admin/catalog/csv'],
     'specification search' => ['spec-search.html', '/admin/catalog/spec-search'],
     'LaTeX templating' => ['latex-templating.html', '/admin/catalog/latex-templating'],
@@ -138,6 +164,7 @@ it('redirects direct legacy document visits to the corresponding Filament page',
         ->assertRedirect($panelPath);
 })->with([
     'product catalog' => ['catalog_ui.html', '/admin/catalog'],
+    'Media Library' => ['media_library.html', '/admin/catalog/media-library'],
     'CSV import and export' => ['catalog-csv.html', '/admin/catalog/csv'],
     'specification search' => ['spec-search.html', '/admin/catalog/spec-search'],
     'LaTeX templating' => ['latex-templating.html', '/admin/catalog/latex-templating'],
@@ -245,6 +272,7 @@ it('requires admin and Catalog viewing permissions on Passport root API routes',
 ]);
 
 it('blocks and restores Catalog navigation, pages, iframe documents, and APIs through Module Management state', function (): void {
+    config(['catalog.template_ui_enabled' => true]);
     $superAdmin = catalogFilamentUser($this, role: 'Super Admin');
 
     $this->actingAs($superAdmin, 'web')->get('/admin')->assertSee('Catalog UI');

@@ -150,10 +150,19 @@ final class CatalogCsvRepository
     ): void {
         $this->connection->delete('DELETE FROM product_custom_field_value WHERE product_id = ?', [$productId]);
 
+        $this->mergeProductCustomValues($productId, $customValues, $seriesFieldMap);
+    }
+
+    private ?int $productValueBatchBytes = null;
+
+    public function mergeProductCustomValues(int $productId, array $customValues, array $seriesFieldMap): void
+    {
         if ($customValues === []) {
             return;
         }
 
+        $maxBytes = $this->productValueBatchBytes ??= max(0, (int) $this->connection->scalar('SELECT @@max_allowed_packet') - 1024);
+        $bytes = 0;
         $rows = [];
         foreach ($customValues as $fieldKey => $value) {
             $value = trim((string) $value);
@@ -163,6 +172,13 @@ final class CatalogCsvRepository
             if (! isset($seriesFieldMap[$fieldKey])) {
                 continue;
             }
+            $size = strlen($value) + 64;
+            if ($rows !== [] && (count($rows) >= 500 || $bytes + $size > $maxBytes)) {
+                $this->upsertProductValueBatch($rows);
+                $bytes = 0;
+                $rows = [];
+            }
+            $bytes += $size;
             $rows[] = [
                 'product_id' => $productId,
                 'series_custom_field_id' => (int) $seriesFieldMap[$fieldKey]['id'],
@@ -170,9 +186,14 @@ final class CatalogCsvRepository
             ];
         }
 
-        foreach (array_chunk($rows, 500) as $chunk) {
-            $this->connection->table('product_custom_field_value')->insert($chunk);
+        if ($rows !== []) {
+            $this->upsertProductValueBatch($rows);
         }
+    }
+
+    private function upsertProductValueBatch(array $rows): void
+    {
+        $this->connection->table('product_custom_field_value')->upsert($rows, ['product_id', 'series_custom_field_id'], ['value']);
     }
 
     /**

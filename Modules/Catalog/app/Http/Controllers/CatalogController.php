@@ -18,6 +18,7 @@ use Modules\Catalog\Services\LatexTemplateService;
 use Modules\Catalog\Services\LegacySpecSearchService as SpecSearchService;
 use Modules\Catalog\Services\MediaStorageService;
 use Modules\Catalog\Services\ProductService;
+use Modules\Catalog\Services\ProductsLandingContentService;
 use Modules\Catalog\Services\PublicCatalogService;
 use Modules\Catalog\Services\SeriesAttributeService;
 use Modules\Catalog\Services\SeriesFieldService;
@@ -43,7 +44,7 @@ final class CatalogController
         private SpecSearchService $specSearchService,
         private LatexTemplateService $latexTemplateService,
         private LatexBuildService $latexBuildService,
-        private CatalogBootstrapService $bootstrapService
+        private ProductsLandingContentService $content, private CatalogBootstrapService $bootstrapService
     ) {}
 
     /** Handle the legacy action using native Laravel input and responses. */
@@ -174,6 +175,22 @@ final class CatalogController
                 $this->requestReader->requireMethod('GET', $method);
 
                 return $this->hierarchyService->listHierarchy();
+            case 'v1.getProductsLandingContent':
+                $this->requestReader->requireMethod('GET', $method);
+
+                return $this->content->landingForManager();
+            case 'v1.saveProductsLandingContent':
+                $this->requestReader->requireMethod('POST', $method);
+
+                return $this->content->saveLanding($this->requestReader->readJsonBody());
+            case 'v1.getCategoryHeroContent':
+                $this->requestReader->requireMethod('GET', $method);
+
+                return $this->content->categoryHero((int) ($this->input->query('categoryId') ?? 0));
+            case 'v1.saveCategoryHeroContent':
+                $this->requestReader->requireMethod('POST', $method);
+
+                return $this->content->saveCategoryHero($this->requestReader->readJsonBody());
             case 'v1.saveNode':
                 $this->requestReader->requireMethod('POST', $method);
                 $payload = $this->requestReader->readJsonBody();

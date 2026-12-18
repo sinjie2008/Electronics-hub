@@ -7,29 +7,15 @@ namespace Modules\Catalog\Services;
 use Illuminate\Database\Connection;
 use Modules\Catalog\Http\CatalogApiException;
 use Modules\Catalog\Repositories\LatexTemplateRepository;
-use Modules\Catalog\Support\Config;
+use Modules\Catalog\Support\MediaRuntime;
 use Throwable;
 
 final class LatexTemplateService
 {
-    private string $pdfStorageDir;
-
     private LatexTemplateRepository $repository;
 
-    public function __construct(
-        private Connection $connection,
-        ?string $pdfStorageDir = null
-    ) {
-        $config = Config::get('app');
-        $projectRoot = rtrim(
-            (string) ($config['project_root'] ?? dirname(__DIR__, 2)),
-            '/\\'
-        );
-        $storageConfig = (array) ($config['storage'] ?? []);
-        $this->pdfStorageDir = rtrim(
-            $pdfStorageDir ?? (string) ($storageConfig['latex_pdfs'] ?? $projectRoot.'/storage/latex-pdfs'),
-            '/\\'
-        );
+    public function __construct(private Connection $connection)
+    {
         $this->repository = new LatexTemplateRepository($connection);
     }
 
@@ -99,17 +85,18 @@ final class LatexTemplateService
     }
 
     /**
-     * Deletes a template and any cached PDF.
+     * Deletes the template while retaining its previously published PDF.
      */
     public function deleteTemplate(int $templateId): void
     {
         $row = $this->requireTemplate($templateId);
         $pdfPath = isset($row['pdf_path']) ? (string) $row['pdf_path'] : null;
         if ($pdfPath !== null) {
-            $this->deletePdfFile($pdfPath);
+            $this->retirePdf($pdfPath);
         }
 
         $this->repository->deleteTemplate($templateId);
+        MediaRuntime::sync($this->connection);
 
         $correlationId = $this->generateCorrelationId();
         $this->logOperation('delete', $templateId, $correlationId);
@@ -124,10 +111,12 @@ final class LatexTemplateService
     {
         $this->requireTemplate($templateId);
         if ($previousPath !== null && $previousPath !== $relativePath) {
-            $this->deletePdfFile($previousPath);
+            $this->retirePdf($previousPath);
         }
 
         $this->repository->updatePdfPath($templateId, $relativePath);
+        MediaRuntime::register($this->connection, 'legacy_latex_pdfs', basename($relativePath), 'generated', null, ['templateId' => $templateId]);
+        MediaRuntime::sync($this->connection);
 
         $correlationId = $this->generateCorrelationId();
         $this->logOperation('pdf_update', $templateId, $correlationId);
@@ -231,25 +220,10 @@ final class LatexTemplateService
         }
     }
 
-    private function deletePdfFile(?string $relativePath): void
+    private function retirePdf(?string $relativePath): void
     {
-        if ($relativePath === null || $relativePath === '') {
-            return;
-        }
-        $normalizedRelative = ltrim(str_replace('\\', '/', $relativePath), '/');
-        $prefix = ltrim((string) (Config::get('app')['latex']['pdf_url_prefix'] ?? '/storage/latex-pdfs'), '/');
-        if (! str_starts_with($normalizedRelative, $prefix)) {
-            return;
-        }
-
-        $suffix = ltrim(substr($normalizedRelative, strlen($prefix)), '/');
-        if ($suffix === '') {
-            return;
-        }
-
-        $absolute = $this->pdfStorageDir.'/'.$suffix;
-        if (is_file($absolute)) {
-            @unlink($absolute);
+        if ($relativePath !== null && $relativePath !== '') {
+            MediaRuntime::retainInsteadOfDelete($this->connection, $relativePath);
         }
     }
 

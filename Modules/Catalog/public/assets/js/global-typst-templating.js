@@ -1,7 +1,9 @@
+import { MediaPicker } from './media_picker.js';
 import { catalogDownload, catalogFetch } from './catalog-request.js';
 
 export class GlobalTypstTemplatePage {
     constructor(root) {
+        this.root = root;
         this.state = {
             table: null,
             variables: [],
@@ -25,6 +27,7 @@ export class GlobalTypstTemplatePage {
 
 
     init() {
+        this.mediaObserver = MediaPicker.enhance(this.root);
         const page = this;
         page.state.lineNumberUpdater = page.initLineNumberedEditor('latexSource');
         page.bindEditorCaretTracking();
@@ -469,6 +472,7 @@ export class GlobalTypstTemplatePage {
                     key,
                     type,
                     value,
+                    mediaId: MediaPicker.get(fileInput)?.id,
                 });
             }
 
@@ -584,6 +588,8 @@ export class GlobalTypstTemplatePage {
         const type = selectedType || $('#varType').val();
         if (type === 'file') {
             const fileInput = document.getElementById('varData');
+            const libraryAsset = MediaPicker.get(fileInput);
+            if (libraryAsset) return libraryAsset.filename;
             if (fileInput && fileInput.files && fileInput.files[0]) {
                 return fileInput.files[0].name;
             }

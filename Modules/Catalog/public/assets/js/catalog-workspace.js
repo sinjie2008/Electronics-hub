@@ -1,3 +1,4 @@
+import { MediaLibraryPage } from './media_library.js';
 import { CatalogUI } from './catalog_ui.js';
 import { CatalogCsvPage } from './catalog_csv.js';
 import { SpecSearchPage } from './spec_search.js';
@@ -41,6 +42,7 @@ async function loadTableControls() {
 
 const controllers = {
     'product-catalog': CatalogUI,
+    'media-library': MediaLibraryPage,
     csv: CatalogCsvPage,
     'spec-search': SpecSearchPage,
     'latex-templating': LatexTemplatePage,
@@ -109,6 +111,8 @@ export default function catalogWorkspace(configuration) {
         destroy() {
             disposed = true;
             observer?.disconnect();
+            controller?.mediaObserver?.disconnect();
+            controller?.destroy?.();
             clearCatalogContext();
             if (controller?.handleLayoutChange) {
                 window.removeEventListener('resize', controller.handleLayoutChange);

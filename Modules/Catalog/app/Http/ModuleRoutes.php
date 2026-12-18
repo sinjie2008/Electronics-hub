@@ -9,7 +9,9 @@ use Modules\Catalog\Http\Controllers\CatalogController;
 use Modules\Catalog\Http\Controllers\CatalogOperationsController;
 use Modules\Catalog\Http\Controllers\CatalogReadController;
 use Modules\Catalog\Http\Controllers\LatexController;
+use Modules\Catalog\Http\Controllers\MediaLibraryController;
 use Modules\Catalog\Http\Controllers\PageController;
+use Modules\Catalog\Http\Controllers\PublicProductApiController;
 use Modules\Catalog\Http\Controllers\SpecSearchController;
 use Modules\Catalog\Http\Controllers\StorageController;
 use Modules\Catalog\Http\Controllers\TypstController;
@@ -19,6 +21,13 @@ use Modules\Catalog\Http\Middleware\ModuleEnabled;
 /** Compatibility route definitions; every action receives a native Request. */
 final class ModuleRoutes
 {
+    private const PUBLIC_SEARCH = [
+        'api/spec-search/root-categories' => 'GET',
+        'api/spec-search/product-categories' => 'GET',
+        'api/spec-search/facets' => 'POST',
+        'api/spec-search/products' => 'POST',
+    ];
+
     public const ENDPOINTS = [
         'catalog.php' => [CatalogController::class, 'run'],
         'api/catalog/hierarchy.php' => [CatalogReadController::class, 'hierarchy'],
@@ -54,13 +63,17 @@ final class ModuleRoutes
     ];
 
     public const PAGES = [
-        'catalog_ui.html', 'catalog-csv.html', 'spec-search.html',
+        'catalog_ui.html', 'catalog-csv.html', 'media_library.html', 'spec-search.html',
         'latex-templating.html', 'global_typst_template.html', 'series_typst_template.html',
     ];
 
     public static function register(): void
     {
         $prefix = trim((string) config('catalog.prefix', 'catalog'), '/');
+        Route::match(['GET', 'HEAD'], 'api/media/public.php', [MediaLibraryController::class, 'publicDownload'])
+            ->middleware(ModuleEnabled::class)->name('catalog.media.public');
+        Route::match(['GET', 'HEAD'], 'storage/media/__library__/{asset}/{filename}', [MediaLibraryController::class, 'publicDownload'])
+            ->whereUuid('asset')->middleware(ModuleEnabled::class)->name('catalog.media.alias');
         self::mount($prefix, 'catalog.', false);
         if ($prefix !== '' && config('catalog.legacy_urls', true)) {
             self::mount('', 'catalog.compat.', config('catalog.root_typst_api') === 'root');
@@ -68,15 +81,34 @@ final class ModuleRoutes
         if (config('catalog.project_root_urls', false)) {
             self::mount('public', 'catalog.public.', false);
         }
+
+        // Keep the pre-existing Passport routes (including series/details.php) authoritative.
+        Route::prefix('api')->middleware(ModuleEnabled::class)->name('catalog.products.')->group(function (): void {
+            foreach (['', 'health', 'tree', 'search', 'catalog/landing'] as $path) {
+                Route::any($path, [PublicProductApiController::class, 'run'])
+                    ->name($path === '' ? 'root' : str_replace('/', '.', $path));
+            }
+            foreach (['resolve', 'categories', 'series', 'index.php'] as $prefix) {
+                Route::any($prefix.'/{path?}', [PublicProductApiController::class, 'run'])
+                    ->where('path', $prefix === 'series' ? '(?!details\.php$).*' : '.*')
+                    ->name(str_replace('.', '-', $prefix));
+            }
+            Route::fallback([PublicProductApiController::class, 'run'])
+                ->where('fallbackPlaceholder', '(?!v[0-9]+(?:/|$)|(?:media|spec-search|latex|typst)(?:/|$))[^.]+')
+                ->name('missing');
+        });
     }
 
     private static function endpoints(): array
     {
         $endpoints = self::ENDPOINTS;
-        foreach (['root-categories', 'product-categories', 'facets', 'products'] as $name) {
-            $handler = self::ENDPOINTS['api/spec-search/'.$name.'.php'];
-            $endpoints['api/spec-search/'.$name] = $handler;
-            $endpoints['api/spec-search/'.$name.'/index.php'] = $handler;
+        foreach (array_keys(MediaLibraryController::METHODS) as $action) {
+            $endpoints['api/media/'.$action.'.php'] = [MediaLibraryController::class, 'run'];
+        }
+        foreach (array_keys(self::PUBLIC_SEARCH) as $path) {
+            $handler = self::ENDPOINTS[$path.'.php'];
+            $endpoints[$path] = $handler;
+            $endpoints[$path.'/index.php'] = $handler;
         }
 
         return $endpoints;
@@ -108,15 +140,28 @@ final class ModuleRoutes
             [ModuleEnabled::class], (array) config('catalog.middleware', [])
         ))->group(function () use ($prefix, $namePrefix, $rootTypst): void {
             foreach (self::endpoints() as $path => $handler) {
+                // WordPress uses only these four read-only directory URLs.
+                if ($prefix === '' && isset(self::PUBLIC_SEARCH[$path])) {
+                    Route::match([self::PUBLIC_SEARCH[$path]], $path, $handler)
+                        ->middleware('throttle:600,1,catalog-search:')
+                        ->defaults('catalog_mount', '')
+                        ->defaults('catalog_public_search', true)
+                        ->name($namePrefix.str_replace('/', '.', $path));
+
+                    continue;
+                }
                 if ($rootTypst && $path === 'api/typst/templates.php') {
                     $handler = [TypstController::class, 'legacyTemplates'];
                 } elseif ($rootTypst && $path === 'api/typst/variables.php') {
                     $handler = [TypstController::class, 'legacyVariables'];
                 }
                 $guard = $prefix === '' && str_starts_with($path, 'api/') ? 'api' : 'web';
-                Route::any($path, $handler)->middleware([$guard === 'api' ? 'api' : 'web', CatalogAccess::class])
+                $route = Route::any($path, $handler)->middleware([$guard === 'api' ? 'api' : 'web', CatalogAccess::class])
                     ->defaults('catalog_guard', $guard)->defaults('catalog_mount', $prefix)
                     ->name($namePrefix.str_replace(['/', '.'], ['.', '-'], $path));
+                if ($handler[0] === MediaLibraryController::class) {
+                    $route->defaults('media_action', pathinfo($path, PATHINFO_FILENAME));
+                }
             }
             foreach (self::PAGES as $page) {
                 Route::match(['GET', 'HEAD'], $page, [PageController::class, 'show'])

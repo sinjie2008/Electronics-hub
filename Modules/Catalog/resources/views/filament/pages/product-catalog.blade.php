@@ -30,6 +30,11 @@
                             <div>Display Order: <input type="number" id="create-display-order" name="displayOrder"
                                     value="0">
                             </div>
+                            <div id="create-category-description-field">
+                                <label for="create-category-banner-description">Category Banner Description:</label>
+                                <textarea id="create-category-banner-description" rows="4"
+                                    class="form-control"></textarea>
+                            </div>
                             <div><x-filament::button color="primary" :loading-indicator="false" type="submit">Add Node</x-filament::button></div>
                         </form>
                     </div>
@@ -43,6 +48,12 @@
                             <div>Type: <span id="update-node-type-text">N/A</span></div>
                             <div>Name: <input type="text" id="update-node-name" required></div>
                             <div>Display Order: <input type="number" id="update-node-display-order" value="0"></div>
+                            <div id="update-category-description-field" hidden>
+                                <label for="update-category-banner-description">Category Banner Description:</label>
+                                <textarea id="update-category-banner-description" rows="5"
+                                    class="form-control"></textarea>
+                                <small>Leave empty and save to clear this description.</small>
+                            </div>
                             <div class="inline-actions">
                                 <x-filament::button color="primary" :loading-indicator="false" type="submit" id="node-update-submit">Save Node</x-filament::button>
                                 <x-filament::button color="danger" :loading-indicator="false" type="button" id="node-delete-button">Delete Selected Node</x-filament::button>
@@ -53,17 +64,60 @@
                         <h2>Selected Node</h2>
                         <div id="selected-node-details">Select a category or series to view details.</div>
 
-                        <div id="typst-templating-control" class="mt-3 d-none">
-                            <div class="form-check form-switch">
-                                <input class="form-check-input" type="checkbox" role="switch"
-                                    id="enableTypstTemplating">
-                                <label class="form-check-label" for="enableTypstTemplating">Enable Typst
-                                    Templating</label>
+                        <section id="products-root-editor" class="mt-3" hidden>
+                            <h3>Products Landing Page</h3>
+                            <p>Manage the introduction and hero image shown at <code>/products</code>.</p>
+                            <label for="products-landing-introduction">Introduction</label>
+                            <textarea id="products-landing-introduction" class="form-control" rows="4"></textarea>
+                            <label for="products-landing-hero-alt" class="mt-2">Hero Image Alt Text</label>
+                            <input id="products-landing-hero-alt" class="form-control" type="text">
+                            <div id="products-landing-hero-current" class="small mt-2" aria-live="polite"></div>
+                            <div class="inline-actions mt-2">
+                                <button type="button" id="products-landing-hero-pick">Select Hero Image</button>
+                                <button type="button" id="products-landing-hero-clear">Clear Image</button>
+                                <button type="button" id="products-landing-save">Save Landing Content</button>
                             </div>
-                            <div id="typst-templating-link-container" class="mt-2 d-none">
-                                <a href="#" id="typst-templating-link">Open Series Typst Template</a>
+                            <strong class="mt-2 d-block">Mobile Hero Image</strong>
+                            <div id="products-landing-hero-mobile-current" class="small mt-2" aria-live="polite"></div>
+                            <div class="inline-actions mt-2">
+                                <button type="button" id="products-landing-hero-mobile-pick">Select Mobile Hero Image</button>
+                                <button type="button" id="products-landing-hero-mobile-clear">Clear Mobile Image</button>
                             </div>
-                        </div>
+                        </section>
+
+                        <section id="category-hero-editor" class="mt-3" hidden>
+                            <h3>Category Hero</h3>
+                            <strong id="category-hero-image-label">Category Hero Image 1320 x 396</strong>
+                            <p id="category-hero-image-guidance" class="small">Select a 1320 x 396 image from the Media Library.</p>
+                            <label for="category-hero-alt">Hero Image Alt Text</label>
+                            <input id="category-hero-alt" class="form-control" type="text">
+                            <div id="category-hero-current" class="small mt-2" aria-live="polite"></div>
+                            <div class="inline-actions mt-2">
+                                <button type="button" id="category-hero-pick">Select Hero Image</button>
+                                <button type="button" id="category-hero-clear">Clear Image</button>
+                                <button type="button" id="category-hero-save">Save Category Hero</button>
+                            </div>
+                            <strong class="mt-2 d-block">Mobile Hero Image</strong>
+                            <div id="category-hero-mobile-current" class="small mt-2" aria-live="polite"></div>
+                            <div class="inline-actions mt-2">
+                                <button type="button" id="category-hero-mobile-pick">Select Mobile Hero Image</button>
+                                <button type="button" id="category-hero-mobile-clear">Clear Mobile Image</button>
+                            </div>
+                        </section>
+
+                        @if (config('catalog.template_ui_enabled'))
+                            <div id="typst-templating-control" class="mt-3 d-none">
+                                <div class="form-check form-switch">
+                                    <input class="form-check-input" type="checkbox" role="switch"
+                                        id="enableTypstTemplating">
+                                    <label class="form-check-label" for="enableTypstTemplating">Enable Typst
+                                        Templating</label>
+                                </div>
+                                <div id="typst-templating-link-container" class="mt-2 d-none">
+                                    <a href="#" id="typst-templating-link">Open Series Typst Template</a>
+                                </div>
+                            </div>
+                        @endif
                     </div>
                 </div>
 

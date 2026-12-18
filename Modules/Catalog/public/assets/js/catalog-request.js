@@ -18,6 +18,10 @@ export function catalogQuery() {
     return new URLSearchParams(context?.query || {});
 }
 
+export function catalogTemplatesEnabled() {
+    return Boolean(context?.seriesTemplateUrl);
+}
+
 export function catalogPageUrl(page, query = {}) {
     const url = new URL(page === 'series' ? context.seriesTemplateUrl : context.catalogUrl, window.location.href);
     Object.entries(query).forEach(([key, value]) => url.searchParams.set(key, value));

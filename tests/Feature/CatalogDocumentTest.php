@@ -301,7 +301,7 @@ it('replaces Typst text placeholders before compiling and leaves the failed sour
         ->assertJsonPath('error.code', 'COMPILE_ERROR');
     $this->assertStringStartsWith('Typst Compilation failed:', (string) $response->json('error.message'));
 
-    $sources = File::glob(config('catalog.storage_root').'/typst-build/*.typ');
+    $sources = File::glob(config('catalog.storage_root').'/typst-build/*/*.typ');
     $this->assertCount(1, $sources);
     $renderedSource = file_get_contents($sources[0]);
     $this->assertIsString($renderedSource);
@@ -324,6 +324,7 @@ it('compiles a Typst document and serves the generated PDF over HTTP', function 
 
     $compiled->assertOk()->assertJsonPath('success', true);
     $pdfPath = (string) $compiled->json('data.path');
+    expect(catalogDocumentConnection()->table('media_asset')->where('storage_root', 'typst_pdfs')->where('relative_path', basename($pdfPath))->exists())->toBeTrue();
     $downloadUrl = (string) $compiled->json('data.url');
     $downloadPath = parse_url($downloadUrl, PHP_URL_PATH);
     $this->assertFileExists($pdfPath);
@@ -372,6 +373,23 @@ it('stores Typst image variables from valid Laravel uploaded files', function ()
     $this->assertSame($imageContents, $download->streamedContent());
 });
 
+it('selects library images for scoped Typst variables and rejects invalid media bindings', function (): void {
+    $admin = catalogDocumentAdmin();
+    $seriesId = catalogDocumentSeries();
+    $root = config('catalog.storage_root').'/media';
+    File::ensureDirectoryExists($root);
+    File::put($root.'/icon.png', base64_decode('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII='));
+    $this->actingAs($admin)->postJson('/catalog/api/media/index.php', ['root' => 'catalog_media'])->assertOk();
+    $db = catalogDocumentConnection();
+    $id = $db->table('media_asset')->where('relative_path', 'icon.png')->value('id');
+    $input = ['seriesId' => $seriesId, 'key' => 'icon', 'mediaId' => $id];
+    $this->postJson('/catalog/api/typst/variables.php', $input + ['type' => 'text'])->assertUnprocessable();
+    $response = $this->postJson('/catalog/api/typst/variables.php', $input + ['type' => 'image'])
+        ->assertOk()->assertJsonPath('data.value', 'icon.png');
+    expect($response->json('data.previewDataUrl'))->toStartWith('data:image/png;base64,');
+    expect($db->table('media_relationship')->where('asset_id', $id)->exists())->toBeTrue();
+});
+
 it('copies an uploaded Typst image into the build directory when compiling an image token', function (): void {
     $typstBinary = catalogDocumentTypstBinary();
     if ($typstBinary === null) {
@@ -395,7 +413,9 @@ it('copies an uploaded Typst image into the build directory when compiling an im
         'typst' => '#image("{{brand_mark}}", width: 1cm)',
     ])->assertOk()->assertJsonPath('success', true);
 
-    $copiedAsset = config('catalog.storage_root').'/typst-build/'.$assetPath;
+    $copiedAssets = File::glob(config('catalog.storage_root').'/typst-build/*/'.$assetPath);
+    $this->assertCount(1, $copiedAssets);
+    $copiedAsset = $copiedAssets[0];
     $this->assertFileExists($copiedAsset);
     $this->assertSame($imageContents, file_get_contents($copiedAsset));
     $this->assertFileExists((string) $compiled->json('data.path'));
@@ -434,9 +454,9 @@ it('returns the expected legacy LaTeX build error when pdflatex is missing', fun
 });
 
 it('returns the legacy LaTeX build error for malformed source when pdflatex is installed', function (): void {
-    $pdflatex = '/usr/bin/pdflatex';
-    if (! is_file($pdflatex)) {
-        $this->markTestSkipped('The Linux pdflatex compiler is not installed.');
+    $pdflatex = catalogDocumentPdfLatexBinary();
+    if ($pdflatex === null) {
+        $this->markTestSkipped('The pdflatex compiler is not installed.');
     }
 
     $admin = catalogDocumentAdmin();
@@ -466,9 +486,9 @@ it('returns the legacy LaTeX build error for malformed source when pdflatex is i
 });
 
 it('compiles a LaTeX document and serves the generated PDF over HTTP', function (): void {
-    $pdflatex = '/usr/bin/pdflatex';
-    if (! is_file($pdflatex)) {
-        $this->markTestSkipped('The Linux pdflatex compiler is not installed.');
+    $pdflatex = catalogDocumentPdfLatexBinary();
+    if ($pdflatex === null) {
+        $this->markTestSkipped('The pdflatex compiler is not installed.');
     }
 
     $admin = catalogDocumentAdmin();
@@ -490,6 +510,10 @@ it('compiles a LaTeX document and serves the generated PDF over HTTP', function 
     $downloadPath = parse_url($downloadUrl, PHP_URL_PATH);
     $this->assertIsString($downloadPath);
     $pdfPath = (string) config('catalog.storage_root').'/latex-pdfs/'.basename($downloadPath);
+    $db = catalogDocumentConnection();
+    $asset = $db->table('media_asset')->sole();
+    expect($asset->storage_root)->toBe('legacy_latex_pdfs');
+    expect($db->table('media_relationship')->where('owner_type', 'legacy_latex_template')->where('owner_id', $templateId)->value('asset_id'))->toBe($asset->id);
     $this->assertFileExists($pdfPath);
     $this->assertStringStartsWith('%PDF-', (string) file_get_contents($pdfPath));
 
@@ -531,7 +555,7 @@ it('rejects oversized media uploads and unsupported MIME types with the legacy m
         ->count());
 });
 
-it('stores replacement media, removes the old file, and rolls back prior uploads after a later file fails', function (): void {
+it('stores replacement media, retains the old file, and rolls back prior uploads after a later file fails', function (): void {
     $this->withHeader('Content-Type', 'multipart/form-data');
     $admin = catalogDocumentAdmin();
     $connection = catalogDocumentConnection();
@@ -560,22 +584,24 @@ it('stores replacement media, removes the old file, and rolls back prior uploads
         'files' => ['manual' => $replacement],
     ])->assertOk()->assertJsonPath('success', true);
 
-    $expectedRelativePath = Str::slug($categoryName).'/'.Str::slug($seriesName).'/manual/'.$seriesId.'/replacement.pdf';
+    $expectedRelativePath = $connection->table('media_asset')->where('original_filename', 'replacement.pdf')->value('relative_path');
+    expect($expectedRelativePath)->toStartWith(Str::slug($categoryName).'/'.Str::slug($seriesName).'/manual/'.$seriesId.'/replacement__')->toEndWith('.pdf');
     $newAbsolutePath = $storageRoot.'/media/'.$expectedRelativePath;
     $this->assertSame($expectedRelativePath, $connection->table('series_custom_field_value')
         ->where('series_id', $seriesId)
         ->where('series_custom_field_id', $fieldId)
         ->value('value'));
-    $this->assertFileDoesNotExist($oldAbsolutePath);
+    $this->assertFileExists($oldAbsolutePath);
     $this->assertFileExists($newAbsolutePath);
 
     $rollbackSeriesId = catalogDocumentSeries();
     $firstFieldId = catalogDocumentField($rollbackSeriesId, 'first_file', 'file', 'series_metadata', 1);
     $secondFieldId = catalogDocumentField($rollbackSeriesId, 'second_file', 'file', 'series_metadata', 2);
+    $firstUpload = UploadedFile::fake()->createWithContent('first.pdf', "%PDF-1.4\nfirst\n%%EOF\n");
     $rollback = $this->post('/catalog/catalog.php?action=v1.saveSeriesAttributes', [
         'metadata' => json_encode(['seriesId' => $rollbackSeriesId, 'values' => []], JSON_THROW_ON_ERROR),
         'files' => [
-            'first_file' => UploadedFile::fake()->createWithContent('first.pdf', "%PDF-1.4\nfirst\n%%EOF\n"),
+            'first_file' => $firstUpload,
             'second_file' => UploadedFile::fake()->createWithContent('second.txt', 'plain text payload'),
         ],
     ]);
@@ -583,13 +609,16 @@ it('stores replacement media, removes the old file, and rolls back prior uploads
     $rollback->assertBadRequest()
         ->assertJsonPath('errorCode', 'MEDIA_TYPE_INVALID')
         ->assertJsonPath('message', 'Unsupported file type (images, PDF, GLB only).');
+    fclose($firstUpload->tempFile);
     $this->assertSame(0, $connection->table('series_custom_field_value')
         ->where('series_id', $rollbackSeriesId)
         ->whereIn('series_custom_field_id', [$firstFieldId, $secondFieldId])
         ->count());
     $mediaFiles = File::isDirectory($storageRoot.'/media') ? File::allFiles($storageRoot.'/media') : [];
+    $this->assertCount(2, $mediaFiles);
+    $mediaFiles = array_values(array_filter($mediaFiles, static fn ($file): bool => $file->getRealPath() !== realpath($oldAbsolutePath)));
     $this->assertCount(1, $mediaFiles);
-    $this->assertSame($newAbsolutePath, $mediaFiles[0]->getPathname());
+    $this->assertSame(realpath($newAbsolutePath), realpath($mediaFiles[0]->getPathname()));
 });
 
 it('rejects media path traversal with the source error response', function (): void {
@@ -601,9 +630,30 @@ it('rejects media path traversal with the source error response', function (): v
         ->assertJsonPath('message', 'Media file not found.');
 });
 
+it('rejects media in a sibling directory with a matching media prefix', function (): void {
+    $this->actingAs(catalogDocumentAdmin());
+    $outsideDirectory = config('catalog.storage_root').'/media-sibling';
+    File::ensureDirectoryExists($outsideDirectory);
+    File::put($outsideDirectory.'/outside.pdf', "%PDF-1.4\noutside\n%%EOF\n");
+
+    $this->get('/catalog/catalog.php?action=v1.downloadMedia&id='.rawurlencode('../media-sibling/outside.pdf'))
+        ->assertBadRequest()
+        ->assertJsonPath('errorCode', 'MEDIA_PATH_INVALID')
+        ->assertJsonPath('message', 'Invalid media path.');
+});
+
 function catalogDocumentTypstBinary(): ?string
 {
     $configuredBinary = (string) config('catalog.settings.typst.binary', 'typst');
+
+    return is_executable($configuredBinary)
+        ? $configuredBinary
+        : (new ExecutableFinder)->find($configuredBinary);
+}
+
+function catalogDocumentPdfLatexBinary(): ?string
+{
+    $configuredBinary = (string) config('catalog.settings.latex.default_binary', 'pdflatex');
 
     return is_executable($configuredBinary)
         ? $configuredBinary

@@ -15,6 +15,9 @@ final class StorageController
     public function download(Request $request, string $path): Response
     {
         $kind = (string) $request->route('catalog_storage');
+        if ($kind === 'media' && str_starts_with($path, '__library__/')) {
+            return redirect()->route('catalog.media.public', ['path' => $path]);
+        }
         $settings = Config::get('app');
         $directory = match ($kind) {
             'assets' => dirname(__DIR__, 3).'/public/assets',

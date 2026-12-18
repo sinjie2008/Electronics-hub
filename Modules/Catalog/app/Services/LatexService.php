@@ -8,6 +8,9 @@ use Illuminate\Database\Connection;
 use Modules\Catalog\Repositories\LatexRepository;
 use Modules\Catalog\Support\Config;
 use Modules\Catalog\Support\Db;
+use Modules\Catalog\Support\MediaCompilerProcess;
+use Modules\Catalog\Support\MediaRuntime;
+use Modules\Catalog\Support\MediaStorageRegistry;
 use RuntimeException;
 
 /**
@@ -15,6 +18,8 @@ use RuntimeException;
  */
 final class LatexService
 {
+    private Connection $connection;
+
     private LatexRepository $latex;
 
     private CatalogService $catalog;
@@ -32,7 +37,7 @@ final class LatexService
      */
     public function __construct(?Connection $db = null, ?LatexRepository $latex = null, ?CatalogService $catalog = null)
     {
-        $connection = $db ?? Db::connection();
+        $this->connection = $connection = $db ?? Db::connection();
         $this->latex = $latex ?? new LatexRepository($connection);
         $this->catalog = $catalog ?? new CatalogService($connection);
         $config = Config::get('app');
@@ -84,6 +89,7 @@ final class LatexService
     public function createGlobalTemplate(string $title, string $description, string $latexCode): array
     {
         $id = $this->latex->insertGlobalTemplate($title, $description, $latexCode);
+        MediaRuntime::sync($this->connection);
 
         return $this->getGlobalTemplate($id) ?? [];
     }
@@ -94,6 +100,7 @@ final class LatexService
     public function updateGlobalTemplate(int $id, string $title, string $description, string $latexCode): ?array
     {
         $this->latex->updateGlobalTemplate($id, $title, $description, $latexCode);
+        MediaRuntime::sync($this->connection);
 
         return $this->getGlobalTemplate($id);
     }
@@ -103,7 +110,10 @@ final class LatexService
      */
     public function deleteGlobalTemplate(int $id): bool
     {
-        return $this->latex->deleteGlobalTemplate($id);
+        $result = $this->latex->deleteGlobalTemplate($id);
+        MediaRuntime::sync($this->connection);
+
+        return $result;
     }
 
     /**
@@ -132,6 +142,7 @@ final class LatexService
     public function createSeriesTemplate(int $seriesId, string $title, string $description, string $latexCode): array
     {
         $id = $this->latex->insertSeriesTemplate($seriesId, $title, $description, $latexCode);
+        MediaRuntime::sync($this->connection);
 
         return $this->getTemplate($id) ?? [];
     }
@@ -142,6 +153,7 @@ final class LatexService
     public function updateSeriesTemplate(int $id, int $seriesId, string $title, string $description, string $latexCode): ?array
     {
         $this->latex->updateSeriesTemplate($id, $seriesId, $title, $description, $latexCode);
+        MediaRuntime::sync($this->connection);
 
         return $this->getTemplate($id);
     }
@@ -181,7 +193,7 @@ final class LatexService
             $latex = str_replace($matches[0], $productsLatex, $latex);
         }
 
-        $buildDir = $this->buildStorageDir;
+        $buildDir = $this->buildStorageDir.'/'.MediaStorageRegistry::uuid();
         if (! is_dir($buildDir)) {
             mkdir($buildDir, 0777, true);
         }
@@ -190,12 +202,10 @@ final class LatexService
         $texFile = $buildDir.'/'.$jobId.'.tex';
         file_put_contents($texFile, $latex);
 
-        $cmd = escapeshellarg($this->pdflatexBinary).' -interaction=nonstopmode -output-directory='.escapeshellarg($buildDir).' '.escapeshellarg($texFile);
-        exec($cmd, $output, $returnVar);
-
+        $result = MediaCompilerProcess::run([$this->pdflatexBinary, '-no-shell-escape', '-interaction=nonstopmode', '-halt-on-error', '-output-directory=.', basename($texFile)], $buildDir);
         $pdfFile = $buildDir.'/'.$jobId.'.pdf';
-        if (! file_exists($pdfFile)) {
-            throw new RuntimeException('PDF Compilation failed. Log: '.implode("\n", $output));
+        if ($result['exitCode'] !== 0 || ! is_file($pdfFile)) {
+            throw new RuntimeException('PDF Compilation failed. Log: '.$result['stdout'].$result['stderr']);
         }
 
         $storageDir = $this->pdfStorageDir;
@@ -203,9 +213,11 @@ final class LatexService
             mkdir($storageDir, 0777, true);
         }
 
-        $finalPdfName = 'series_'.$seriesId.'_'.date('YmdHis').'.pdf';
+        $finalPdfName = 'series_'.$seriesId.'_'.date('YmdHis').'_'.bin2hex(random_bytes(6)).'.pdf';
         $finalPdfPath = $storageDir.'/'.$finalPdfName;
         rename($pdfFile, $finalPdfPath);
+        $pdfRoot = realpath($storageDir) === realpath(Config::get('app')['storage']['latex_pdfs']) ? 'legacy_latex_pdfs' : 'api_latex_pdfs';
+        MediaRuntime::register($this->connection, $pdfRoot, $finalPdfName, 'generated', null, ['seriesId' => $seriesId]);
 
         @unlink($texFile);
         @unlink($buildDir.'/'.$jobId.'.log');
@@ -235,11 +247,13 @@ final class LatexService
         $normalizedType = $this->normalizeVariableType($inputType);
         if ($id) {
             $this->latex->updateGlobalVariable($id, $key, $normalizedType, $value);
+            MediaRuntime::sync($this->connection);
 
             return $this->getGlobalVariable($id);
         }
 
         $id = $this->latex->insertGlobalVariable($key, $normalizedType, $value);
+        MediaRuntime::sync($this->connection);
 
         return $this->getGlobalVariable($id);
     }
@@ -249,7 +263,10 @@ final class LatexService
      */
     public function deleteGlobalVariable(int $id): bool
     {
-        return $this->latex->deleteGlobalVariable($id);
+        $result = $this->latex->deleteGlobalVariable($id);
+        MediaRuntime::sync($this->connection);
+
+        return $result;
     }
 
     /**

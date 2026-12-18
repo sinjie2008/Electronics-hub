@@ -7,6 +7,7 @@ namespace Modules\Catalog\Providers;
 use App\Models\User;
 use Illuminate\Support\Facades\Gate;
 use Illuminate\Support\ServiceProvider;
+use Modules\Catalog\Console\CatalogMediaCommand;
 use Modules\Catalog\Http\Controllers\CatalogController;
 use Modules\Catalog\Http\Controllers\CatalogOperationsController;
 use Modules\Catalog\Http\Controllers\CatalogReadController;
@@ -27,7 +28,9 @@ use Modules\Catalog\Services\LatexTemplateService;
 use Modules\Catalog\Services\LegacySpecSearchService;
 use Modules\Catalog\Services\MediaStorageService;
 use Modules\Catalog\Services\ProductService;
+use Modules\Catalog\Services\ProductsLandingContentService;
 use Modules\Catalog\Services\PublicCatalogService;
+use Modules\Catalog\Services\PublicProductApiService;
 use Modules\Catalog\Services\SeriesAttributeService;
 use Modules\Catalog\Services\SeriesFieldService;
 use Modules\Catalog\Services\SpecSearchService;
@@ -48,12 +51,21 @@ final class CatalogServiceProvider extends ServiceProvider
             return $input;
         });
         foreach ([
-            CatalogService::class, SpecSearchService::class, LatexService::class, TypstService::class,
+            CatalogService::class, LatexService::class, TypstService::class,
             HierarchyService::class, SeriesFieldService::class, MediaStorageService::class,
             CatalogTruncateService::class, LatexTemplateService::class, CatalogBootstrapService::class,
         ] as $service) {
             $this->app->scoped($service, fn ($app) => new $service(Db::connection()));
         }
+        $this->app->bind(SpecSearchService::class, function ($app): SpecSearchService {
+            $request = $app['request'];
+
+            return new SpecSearchService(
+                Db::connection(),
+                publicPortal: $request->route('catalog_public_search') === true,
+                apiClient: $request->route('catalog_guard') === 'api',
+            );
+        });
         $this->app->scoped(LegacySpecSearchService::class, fn () => new LegacySpecSearchService);
         $this->app->scoped(SeriesAttributeService::class, fn ($app) => new SeriesAttributeService(
             Db::connection(), $app->make(SeriesFieldService::class), $app->make(MediaStorageService::class)
@@ -64,6 +76,7 @@ final class CatalogServiceProvider extends ServiceProvider
         $this->app->scoped(CatalogCsvService::class, fn ($app) => new CatalogCsvService(
             Db::connection(), $app->make(SeriesFieldService::class)
         ));
+        $this->app->bind(PublicProductApiService::class, fn () => new PublicProductApiService(Db::connection()));
         $this->app->scoped(PublicCatalogService::class, fn ($app) => new PublicCatalogService(
             $app->make(HierarchyService::class), $app->make(SeriesFieldService::class),
             $app->make(SeriesAttributeService::class), $app->make(ProductService::class)
@@ -82,7 +95,7 @@ final class CatalogServiceProvider extends ServiceProvider
                 $app->make(CatalogCsvService::class), $app->make(CatalogTruncateService::class),
                 $app->make(PublicCatalogService::class), $app->make(LegacySpecSearchService::class),
                 $app->make(LatexTemplateService::class), $app->make(LatexBuildService::class),
-                $app->make(CatalogBootstrapService::class)
+                new ProductsLandingContentService(Db::connection()), $app->make(CatalogBootstrapService::class)
             );
         });
         foreach ([
@@ -108,6 +121,9 @@ final class CatalogServiceProvider extends ServiceProvider
 
     public function boot(): void
     {
+        if ($this->app->runningInConsole()) {
+            $this->commands([CatalogMediaCommand::class]);
+        }
         $this->registerConfig();
         $this->registerBackupSources();
         foreach (['view', 'manage', 'csv', 'templates', 'truncate'] as $ability) {

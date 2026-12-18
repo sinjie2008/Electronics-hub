@@ -16,6 +16,10 @@ final class SpecSearchService
 {
     private SpecSearchRepository $catalog;
 
+    private ?PublicCatalogMediaResolver $publicMedia = null;
+
+    private string $typstPdfStorageDir;
+
     private string $mediaStorageDir;
 
     private string $baseUrl;
@@ -25,8 +29,12 @@ final class SpecSearchService
     /**
      * Create the service with injectable persistence.
      */
-    public function __construct(?Connection $db = null, ?SpecSearchRepository $catalog = null)
-    {
+    public function __construct(
+        ?Connection $db = null,
+        ?SpecSearchRepository $catalog = null,
+        bool $publicPortal = false,
+        bool $apiClient = false,
+    ) {
         $config = Config::get('app');
         $projectRoot = rtrim(
             (string) ($config['project_root'] ?? dirname(__DIR__, 2)),
@@ -39,11 +47,15 @@ final class SpecSearchService
             '/\\'
         );
         $this->baseUrl = rtrim((string) ($config['base_url'] ?? ''), '/');
+        $this->typstPdfStorageDir = rtrim($storageConfig['typst_pdfs'], '/\\');
         $this->typstPdfUrlPrefix = rtrim(
             (string) ($typstConfig['pdf_url_prefix'] ?? 'storage/typst-pdfs'),
             '/'
         );
-        $this->catalog = $catalog ?? new SpecSearchRepository($db ?? Db::connection());
+        $this->catalog = $catalog ?? new SpecSearchRepository($db ?? Db::connection(), $publicPortal);
+        if ($publicPortal || $apiClient) {
+            $this->publicMedia = new PublicCatalogMediaResolver($db ?? Db::connection());
+        }
     }
 
     /**
@@ -185,15 +197,49 @@ final class SpecSearchService
      */
     public function getProducts(array $categoryIds, array $filters): array
     {
-        if (empty($categoryIds)) {
-            return [];
-        }
+        return $this->formatProductRows($this->catalog->searchProducts(array_map('intval', $categoryIds), $filters));
+    }
 
-        $catIds = array_map('intval', $categoryIds);
+    /**
+     * Resolve the same leaf categories exposed by the category picker before paging products.
+     *
+     * @param  list<int>  $categoryIds
+     * @param  array<string, list<string>>  $filters
+     * @param  array{page: int, per_page: int, search: string, sort_key: ?string, sort_direction: string, inquiry_ids: list<int>}  $options
+     * @return array{items: list<array<string, mixed>>, total: int, pagination: array{page: int, per_page: int}, column_keys: list<string>, inquiry_items: list<array{id: int, sku: string}>}
+     */
+    public function getProductPage(?int $rootId, array $categoryIds, array $filters, array $options): array
+    {
+        $eligibleIds = [];
+        foreach ($this->getRootCategories() as $root) {
+            if ($rootId !== null && $root['id'] !== $rootId) {
+                continue;
+            }
+            foreach ($this->getProductCategories($root['id']) as $group) {
+                foreach ($group['categories'] as $category) {
+                    $eligibleIds[$category['id']] = true;
+                }
+            }
+        }
+        $scope = $categoryIds === [] ? array_keys($eligibleIds) : array_values(array_intersect($categoryIds, array_keys($eligibleIds)));
+        $result = $this->catalog->searchProductPage($scope, $filters, $options);
+        $result['items'] = $this->formatProductRows($result['items']);
+
+        return $result;
+    }
+
+    /**
+     * Add the existing attributes, image, and PDF data to the selected rows.
+     *
+     * @param  list<array<string, mixed>>  $rows
+     * @return list<array<string, mixed>>
+     */
+    private function formatProductRows(array $rows): array
+    {
         $rawProducts = [];
         $productIds = [];
         $seriesIds = [];
-        foreach ($this->catalog->searchProducts($catIds, $filters) as $row) {
+        foreach ($rows as $row) {
             $seriesId = (int) $row['series_id'];
             $rawProducts[$row['id']] = [
                 'id' => (int) $row['id'],
@@ -210,20 +256,8 @@ final class SpecSearchService
             $productIds[] = (int) $row['id'];
         }
 
-        $seriesImages = $this->metadataBySeries('series_product_image', $seriesIds);
-        $seriesSpecs = $this->metadataBySeries('series_product_spec', $seriesIds);
-        $seriesTypstEnabled = [];
-        foreach ($this->catalog->getTypstEnabledSeries($seriesIds) as $row) {
-            $seriesTypstEnabled[(int) $row['id']] = ((int) ($row['typst_templating_enabled'] ?? 0)) === 1;
-        }
-
-        $seriesTypstPdf = [];
-        foreach ($this->catalog->getTypstPdfPaths($seriesIds) as $row) {
-            $seriesId = (int) $row['series_id'];
-            if (! isset($seriesTypstPdf[$seriesId])) {
-                $seriesTypstPdf[$seriesId] = $row['last_pdf_path'] ?? '';
-            }
-        }
+        $seriesSpq = $this->metadataBySeries('series_spq_per_reel', $seriesIds);
+        $media = $this->seriesMedia($seriesIds);
 
         foreach ($this->catalog->getProductAttributeValues($productIds) as $row) {
             $productId = (int) $row['product_id'];
@@ -234,19 +268,57 @@ final class SpecSearchService
 
         foreach ($rawProducts as &$product) {
             $seriesId = $product['seriesId'];
-            $product['seriesImage'] = $this->formatImagePath($seriesImages[$seriesId] ?? '');
-
-            $pdfUrl = '';
-            if (($seriesTypstEnabled[$seriesId] ?? false) && ! empty($seriesTypstPdf[$seriesId])) {
-                $pdfUrl = $this->buildTypstPdfUrl($seriesTypstPdf[$seriesId]);
-            } elseif (! empty($seriesSpecs[$seriesId])) {
-                $pdfUrl = $this->formatMediaPath($seriesSpecs[$seriesId]);
+            $spq = $seriesSpq[$seriesId] ?? '';
+            if (trim($spq) !== '') {
+                $product['spq'] = $spq;
             }
-            $product['pdfDownload'] = $pdfUrl;
+            $product['seriesImage'] = $media[$seriesId]['series_product_image'] ?? '';
+            $product['pdfDownload'] = $media[$seriesId]['series_product_spec'] ?? '';
         }
         unset($product);
 
         return array_values($rawProducts);
+    }
+
+    /**
+     * Browser sessions can use protected files. API consumers need registered public aliases.
+     *
+     * @param  list<int>  $seriesIds
+     * @return array<int, array{series_product_image: ?string, series_product_spec: ?string}>
+     */
+    private function seriesMedia(array $seriesIds): array
+    {
+        if ($this->publicMedia !== null) {
+            return array_map(static fn (array $summary): array => $summary['media'], $this->publicMedia->seriesSummaries($seriesIds));
+        }
+
+        $seriesImages = $this->metadataBySeries('series_product_image', $seriesIds);
+        $seriesSpecs = $this->metadataBySeries('series_product_spec', $seriesIds);
+        $seriesTypstEnabled = [];
+        foreach ($this->catalog->getTypstEnabledSeries($seriesIds) as $row) {
+            $seriesTypstEnabled[(int) $row['id']] = ((int) ($row['typst_templating_enabled'] ?? 0)) === 1;
+        }
+        $seriesTypstPdf = [];
+        foreach ($this->catalog->getTypstPdfPaths($seriesIds) as $row) {
+            $seriesTypstPdf[(int) $row['series_id']] ??= $row['last_pdf_path'] ?? '';
+        }
+
+        $media = [];
+        foreach ($seriesIds as $seriesId) {
+            $pdfUrl = '';
+            if (($seriesTypstEnabled[$seriesId] ?? false) && ! empty($seriesTypstPdf[$seriesId])) {
+                $pdfUrl = $this->buildTypstPdfUrl($seriesTypstPdf[$seriesId]);
+            }
+            if ($pdfUrl === '' && ! empty($seriesSpecs[$seriesId])) {
+                $pdfUrl = $this->formatMediaPath($seriesSpecs[$seriesId]);
+            }
+            $media[$seriesId] = [
+                'series_product_image' => $this->formatImagePath($seriesImages[$seriesId] ?? ''),
+                'series_product_spec' => $pdfUrl,
+            ];
+        }
+
+        return $media;
     }
 
     /**
@@ -293,6 +365,9 @@ final class SpecSearchService
         }
 
         $relative = ltrim($path, '/');
+        if (str_starts_with($relative, '__library__/')) {
+            return route('catalog.media.public', ['path' => $relative], false);
+        }
         $storageMediaPath = $this->mediaStorageDir.'/'.$relative;
         if (is_file($storageMediaPath)) {
             return $this->baseUrl === ''
@@ -311,7 +386,7 @@ final class SpecSearchService
     }
 
     /**
-     * Build a Typst PDF URL from a stored path.
+     * Build a Typst PDF URL when the stored output is still available.
      */
     private function buildTypstPdfUrl(?string $path): string
     {
@@ -322,8 +397,8 @@ final class SpecSearchService
             return $path;
         }
 
-        $file = basename($path);
-        if ($file === '') {
+        $file = basename(str_replace('\\', '/', $path));
+        if ($file === '' || ! is_file($this->typstPdfStorageDir.'/'.$file)) {
             return '';
         }
 

@@ -7,6 +7,7 @@ namespace Modules\Catalog\Services;
 use Illuminate\Database\Connection;
 use Modules\Catalog\Http\CatalogApiException;
 use Modules\Catalog\Repositories\ProductRepository;
+use Modules\Catalog\Support\MediaRuntime;
 use Throwable;
 
 final class ProductService
@@ -130,6 +131,9 @@ final class ProductService
      */
     public function saveProduct(array $payload, array $files = []): array
     {
+        if (array_key_exists('mediaSelections', $payload) && ! is_array($payload['mediaSelections'])) {
+            throw new CatalogApiException('MEDIA_SELECTION_INVALID', 'Media selections must be keyed by file field.', 422);
+        }
         $productId = isset($payload['id']) ? (int) $payload['id'] : null;
         $seriesIdRaw = $payload['series_id'] ?? $payload['seriesId'] ?? null;
         $seriesId = $seriesIdRaw !== null ? (int) $seriesIdRaw : null;
@@ -174,7 +178,8 @@ final class ProductService
             $customValues,
             $files,
             $existingRawValues,
-            $seriesId
+            $seriesId,
+            $payload['mediaSelections'] ?? []
         );
 
         $newFiles = [];
@@ -189,6 +194,11 @@ final class ProductService
             }
 
             foreach ($plans as $index => $plan) {
+                if ($plan['action'] === 'attach_existing') {
+                    $plans[$index]['value'] = MediaRuntime::selection(
+                        $this->connection, $payload['mediaSelections'][$plan['field']['fieldKey']], false, true
+                    );
+                }
                 if ($plan['action'] === 'upload' && isset($plan['file'])) {
                     $result = $this->mediaStorageService->saveSeriesFile(
                         $seriesId,
@@ -207,12 +217,12 @@ final class ProductService
             }
 
             $this->persistProductCustomValuesFromPlans($productId, $plans);
-
+            MediaRuntime::sync($this->connection, 'product', $productId);
             $this->connection->commit();
         } catch (Throwable $exception) {
             $this->connection->rollBack();
             foreach ($newFiles as $path) {
-                $this->mediaStorageService->deleteFile($path);
+                $this->mediaStorageService->discardFailedUpload($path);
             }
             throw $exception;
         }
@@ -241,9 +251,16 @@ final class ProductService
         array $customValues,
         array $files,
         array $existingValues,
-        int $seriesId
+        int $seriesId,
+        array $mediaSelections = []
     ): array {
         $plans = [];
+        $allowed = array_column($fieldMap, 'fieldType', 'fieldKey');
+        foreach ($mediaSelections as $key => $selection) {
+            if (($allowed[$key] ?? '') !== 'file' || ! is_array($selection)) {
+                throw new CatalogApiException('FIELD_TYPE_INVALID', 'Media selections must target an existing file field.', 422);
+            }
+        }
         foreach ($fieldMap as $field) {
             $fieldKey = $field['fieldKey'];
             $fieldType = $field['fieldType'];
@@ -263,7 +280,13 @@ final class ProductService
             ];
 
             if ($fieldType === 'file') {
-                if (is_array($fileUpload)) {
+                if (isset($mediaSelections[$fieldKey])) {
+                    if (is_array($fileUpload) || ($incomingProvided && ($incomingValue === '' || $incomingValue === null))) {
+                        throw new CatalogApiException('MEDIA_SELECTION_CONFLICT', 'Choose upload, library selection or clear for each field.', 422);
+                    }
+                    $plan['action'] = 'attach_existing';
+                    $plan['value'] = MediaRuntime::selection($this->connection, $mediaSelections[$fieldKey]);
+                } elseif (is_array($fileUpload)) {
                     $plan['action'] = 'upload';
                 } elseif ($incomingProvided && ($incomingValue === '' || $incomingValue === null)) {
                     $plan['action'] = 'clear';
@@ -352,6 +375,7 @@ final class ProductService
         }
 
         $this->repository->deleteProduct($productId);
+        MediaRuntime::sync($this->connection, 'product', $productId);
 
         foreach ($pathsToDelete as $path) {
             $this->mediaStorageService->deleteFile($path);

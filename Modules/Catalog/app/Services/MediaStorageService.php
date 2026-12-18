@@ -9,6 +9,9 @@ use Modules\Catalog\Http\CatalogApiException;
 use Modules\Catalog\Http\HttpResponder;
 use Modules\Catalog\Repositories\MediaStorageRepository;
 use Modules\Catalog\Support\Config;
+use Modules\Catalog\Support\MediaRuntime;
+use Modules\Catalog\Support\MediaSchema;
+use Modules\Catalog\Support\MediaStorageRegistry;
 use Symfony\Component\HttpFoundation\StreamedResponse;
 
 final class MediaStorageService
@@ -52,6 +55,14 @@ final class MediaStorageService
         $safeFilename = $this->sanitizeFilename($file['name'] ?? 'file');
         $relativePath = $this->buildRelativePath($context, $fieldKey, $entityId, $safeFilename);
         $absolutePath = $this->rootDir.DIRECTORY_SEPARATOR.$relativePath;
+        // A replacement is a new immutable file, including same-name replacements.
+        if (MediaSchema::isInstalled($this->connection) || file_exists($absolutePath)) {
+            $extension = pathinfo($safeFilename, PATHINFO_EXTENSION);
+            $base = pathinfo($safeFilename, PATHINFO_FILENAME);
+            $safeFilename = $base.'__'.str_replace('-', '', MediaStorageRegistry::uuid()).($extension === '' ? '' : '.'.$extension);
+            $relativePath = $this->buildRelativePath($context, $fieldKey, $entityId, $safeFilename);
+            $absolutePath = $this->rootDir.DIRECTORY_SEPARATOR.$relativePath;
+        }
         $directory = dirname($absolutePath);
         if (! is_dir($directory) && ! mkdir($directory, 0775, true) && ! is_dir($directory)) {
             throw new CatalogApiException('MEDIA_WRITE_FAILED', 'Unable to create media directory.', 500);
@@ -62,6 +73,13 @@ final class MediaStorageService
             throw new CatalogApiException('MEDIA_WRITE_FAILED', 'Unable to store uploaded file.', 500);
         }
 
+        try {
+            MediaRuntime::register($this->connection, 'catalog_media', $relativePath, 'upload', (string) ($file['name'] ?? $safeFilename));
+        } catch (\Throwable $error) {
+            $this->discardFailedUpload($relativePath);
+            throw $error;
+        }
+
         return [
             'relativePath' => $relativePath,
             'absolutePath' => $absolutePath,
@@ -69,9 +87,17 @@ final class MediaStorageService
     }
 
     /**
-     * Deletes a stored media file if it exists.
+     * Retain existing bytes for shared references and historical URLs.
      */
     public function deleteFile(?string $relativePath): void
+    {
+        if ($relativePath !== null && $relativePath !== '') {
+            MediaRuntime::retainInsteadOfDelete($this->connection, $relativePath);
+        }
+    }
+
+    /** Only paths created by the failing transaction may be removed. */
+    public function discardFailedUpload(?string $relativePath): void
     {
         if ($relativePath === null || $relativePath === '') {
             return;
@@ -218,13 +244,18 @@ final class MediaStorageService
 
     private function resolveAbsolutePath(string $relativePath): string
     {
+        if (str_starts_with($relativePath, '__library__/')) {
+            return MediaRuntime::aliasPath($this->connection, $relativePath) ?? throw new CatalogApiException('MEDIA_NOT_FOUND', 'Media file not found.', 404);
+        }
         $clean = str_replace('\\', '/', $relativePath);
         $clean = preg_replace('#/+#', '/', $clean);
         $clean = ltrim($clean, '/');
         $absolute = $this->rootDir.DIRECTORY_SEPARATOR.$clean;
         $realRoot = realpath($this->rootDir);
         $realTarget = realpath($absolute) ?: $absolute;
-        if ($realRoot !== false && str_starts_with($realTarget, $realRoot) === false) {
+        $normalizedRoot = $realRoot !== false ? str_replace(DIRECTORY_SEPARATOR, '/', $realRoot).'/' : null;
+        $normalizedTarget = str_replace(DIRECTORY_SEPARATOR, '/', $realTarget);
+        if ($normalizedRoot !== null && ! str_starts_with($normalizedTarget, $normalizedRoot)) {
             throw new CatalogApiException('MEDIA_PATH_INVALID', 'Invalid media path.', 400);
         }
 

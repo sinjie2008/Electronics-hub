@@ -73,9 +73,13 @@ final class CatalogTruncateRepository
             'series_custom_field_value',
             'product',
             'series_custom_field',
+            'category_content',
             'category',
             'seed_migration',
         ] as $table) {
+            if ($table === 'category_content' && ! $this->connection->getSchemaBuilder()->hasTable($table)) {
+                continue;
+            }
             $this->connection->statement(sprintf('TRUNCATE TABLE %s', $table));
         }
     }

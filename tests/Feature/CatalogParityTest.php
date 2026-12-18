@@ -30,7 +30,8 @@ afterEach(function () {
     }
 });
 
-it('renders all six Catalog features as native Filament pages on MySQL', function (string $path, string $page, string $controlId) {
+it('renders all Catalog features as native Filament pages on MySQL', function (string $path, string $page, string $controlId) {
+    config(['catalog.template_ui_enabled' => true]);
     expect(Module::findOrFail('Catalog')->isEnabled())->toBeTrue();
     $response = $this->actingAs($this->actor)->get($path);
     $response->assertOk()
@@ -42,6 +43,7 @@ it('renders all six Catalog features as native Filament pages on MySQL', functio
     expect($response->getContent())->not->toContain('sidebar-panel', 'Open Navigation');
 })->with([
     'product catalog' => ['/admin/catalog', 'product-catalog', 'hierarchy-container'],
+    'Media Library' => ['/admin/catalog/media-library', 'media-library', 'media-workspace'],
     'CSV import and export' => ['/admin/catalog/csv', 'csv', 'csv-import-form'],
     'specification search' => ['/admin/catalog/spec-search', 'spec-search', 'root-category-options'],
     'LaTeX templating' => ['/admin/catalog/latex-templating', 'latex-templating', 'templateForm'],
@@ -130,5 +132,7 @@ it('rejects previously registered module routes after disabling Catalog', functi
     $this->actingAs($this->actor)->get('/catalog/catalog_ui.html')->assertNotFound();
     $this->postJson('/catalog/catalog.php?action=v1.saveNode', ['name' => 'disabled'])->assertNotFound();
     $this->getJson('/api/typst/templates.php')->assertNotFound();
+    $this->getJson('/api/tree')->assertNotFound();
+    $this->getJson('/api/media/public.php?path=__library__/sample/test.pdf')->assertNotFound();
     expect(DB::table('category')->count())->toBe(0);
 });
